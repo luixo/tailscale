@@ -2,7 +2,7 @@
 # Copyright (c) Tailscale Inc & contributors
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Run from the directory containing the trusted, patched CLI and daemon.
+# Run from the directory containing a trusted macOS CLI and daemon.
 set -eu
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
@@ -11,7 +11,6 @@ label=io.github.luixo.tailscaled-route
 plist=/Library/LaunchDaemons/$label.plist
 bin=/Library/TailscaleRoute
 state=/var/db/$label
-commit=87697454128b9cec857b2b119bae72dce6b3b93d
 
 die() { echo "$*" >&2; exit 1; }
 loaded() { launchctl print "system/$label" >/dev/null 2>&1; }
@@ -63,10 +62,6 @@ cat > "$bin/ts" <<EOF
 exec "$bin/tailscale" --socket="$state/tailscaled.sock" "\$@"
 EOF
 chmod 755 "$bin/ts"
-
-# Catch a mix-up with the stock build before loading anything at boot.
-"$bin/tailscaled" --version | grep -Fxq "  tailscale commit: $commit" || die "Unexpected daemon build."
-"$bin/ts" version | grep -Fxq "  tailscale commit: $commit" || die "Unexpected CLI build."
 
 cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

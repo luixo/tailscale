@@ -4,6 +4,10 @@ https://tailscale.com
 
 Private WireGuard® networks made easy
 
+**[Run Tailscale alongside Cloudflare WARP on macOS](docs/macos-route-service.md).**
+Build the patched daemon or use your own binaries, then set up automatic
+startup and verify connectivity after a reboot.
+
 ## Overview
 
 This repository contains the majority of Tailscale's open source code.

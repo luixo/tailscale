@@ -8,18 +8,8 @@ VPN that also uses `100.64.0.0/10`. macOS still chooses the route.
 This builds the open-source CLI and daemon. The signed Tailscale app and its
 network extension stay installed and unchanged.
 
-## Build on the Mac
-
-Skip this section if you already have the two binaries. The repository's
-`tool/go` downloads the pinned Go toolchain.
-
-```sh
-git clone --single-branch --branch fix/darwin-warp-interface https://github.com/luixo/tailscale.git
-cd tailscale
-./tool/go test ./net/netns -run '^TestTailscaleInterface$'
-TS_USE_TOOLCHAIN=1 ./build_dist.sh --strip -o ./bin/ ./cmd/tailscale ./cmd/tailscaled
-cd bin
-```
+Follow [step 1 of the installation guide](macos-route-service.md#1-prepare-the-binaries)
+to build or supply the binaries. For a temporary test, stop before step 2.
 
 ## Check login without enrolling a device
 
