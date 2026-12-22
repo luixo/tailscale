@@ -6,7 +6,7 @@ Private WireGuard® networks made easy
 
 **[Run Tailscale alongside Cloudflare WARP on macOS](docs/macos-route-service.md).**
 Build the patched daemon or use your own binaries, then set up automatic
-startup and verify connectivity after a reboot.
+startup and the optional [Route Menu app](docs/macos-route-service.md#menu-bar-app).
 
 ## Overview
 

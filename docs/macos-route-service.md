@@ -6,8 +6,9 @@ both the installer and a fix for [issue #23383](https://github.com/tailscale/tai
 The fix lets Tailscale identify its own tunnel when WARP also uses `100.64.0.0/10`.
 
 You need administrator access. Leave WARP connected. The official Tailscale
-app can stay installed, but it controls a separate tunnel. Use the `ts`
-command below to manage this service.
+app can stay installed, but it controls a separate tunnel. Manage this
+service with the `ts` command or the optional [Route Menu app](#menu-bar-app).
+If you already installed the service, [skip to the upgrade](#existing-service).
 
 ## 1. Prepare the binaries
 
@@ -53,10 +54,17 @@ test daemon (Ctrl-C). Leave WARP running.
 
 Review the [installer](../scripts/macos-route-service.sh) and verify you
 trust both executables before running them as root. From the directory
-prepared in step 1:
+prepared in step 1, choose one installation mode:
+
+- **Menu bar:** `sudo /bin/sh ./macos-route-service.sh install --menu`
+  grants your Mac account access to the service. Read [how access works](#menu-bar-app)
+  and build the app below.
+- **CLI only:** `sudo /bin/sh ./macos-route-service.sh install` keeps the socket
+  root-only.
+
+For either mode, sign in with:
 
 ```sh
-sudo /bin/sh ./macos-route-service.sh install
 sudo /Library/TailscaleRoute/ts up --accept-dns=false --accept-routes=false --shields-up
 ```
 
@@ -79,6 +87,56 @@ sudo /Library/TailscaleRoute/ts ping PEER_IP
 Record this Mac's Tailscale IP. A pong via DERP confirms relayed connectivity;
 an IP and port indicate a direct connection. Restart the Mac, confirm WARP
 is connected and repeat both commands. Expect the same IP and no new login.
+
+## Menu bar app
+
+**Route Menu** is a separate SwiftUI app for macOS 13 or later. It uses the
+installed `ts` wrapper. Keep the official Tailscale app disconnected.
+
+`install --menu` places the socket in `/Library/TailscaleRoute/run` and
+grants the user who ran `sudo` permission to traverse that directory.
+The daemon checks the caller's identity. **Any process running as that
+Mac user can access the service**, including changing Tailscale settings
+if the user is a local administrator or a configured Tailscale operator.
+The state directory stays root-only. No `sudoers` changes are needed.
+
+### Existing service
+
+If you installed without `--menu`, run the following from the root of a
+fresh `macos/route-service` checkout (see step 1). This reuses your
+installed binaries, briefly disconnects Tailscale and preserves the login.
+Do this locally, since an SSH connection over Tailscale will drop. Skip
+this block if you already installed with `--menu`.
+
+```sh
+mkdir -p bin
+cp /Library/TailscaleRoute/tailscale /Library/TailscaleRoute/tailscaled bin/
+sudo /Library/TailscaleRoute/service uninstall
+(cd bin && sudo /bin/sh ../scripts/macos-route-service.sh install --menu)
+```
+
+### Build and open
+
+From the repository root (`cd ..` if you're in `bin`), run as your login
+user. Install the Xcode Command Line Tools with `xcode-select --install`
+if needed.
+
+```sh
+/Library/TailscaleRoute/ts status --json >/dev/null
+./cmd/route-menu/build.sh install
+```
+
+The first command checks access without `sudo`. The second builds and
+opens `~/Applications/Route Menu.app` with a local ad hoc signature.
+Click the network icon (dashed circle when disconnected). You can connect,
+disconnect, copy IP addresses, search devices and ping them. A result
+showing `DERP` is relayed. Settings lets you switch saved accounts,
+sign out or enable **Launch at login**. Switching accounts loads that
+profile's saved preferences. Quit only closes the app.
+
+To remove the app, turn off Launch at login, quit it and move it to the
+Trash. To revoke socket access, uninstall the service and reinstall in
+CLI-only mode. When updating the app, quit it before rebuilding.
 
 ## Troubleshooting
 

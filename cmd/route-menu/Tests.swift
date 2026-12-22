@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+import Foundation
+
+@main
+struct Tests {
+    static func main() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cli = dir.appendingPathComponent("ts")
+        let stub = #"""
+        #!/bin/sh
+        case "$*" in
+          "status --json")
+            echo 'version warning' >&2
+            if [ -e "$0.login" ]; then
+              echo '{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/example"}'
+            else
+              echo '{"BackendState":"Running","Self":{"HostName":"my-mac","TailscaleIPs":["100.64.0.1"]},
+                     "Peer":{"a":{"HostName":"alpha","Online":false,"TailscaleIPs":["fd7a::1"]},
+                             "b":{"DNSName":"beta.example.ts.net.","Online":true,"TailscaleIPs":["fd7a::2","100.64.0.2"]}}}'
+            fi ;;
+          "switch --list --json")
+            echo '[{"id":"1234","account":"me","tailnet":"work","selected":true}]' ;;
+          "ping --c=3 --timeout=3s -- 100.64.0.2")
+            echo "pong from beta (100.64.0.2) via DERP(fra) in 10ms"
+            exit 1 ;;
+          "ping --c=3 --timeout=3s -- fd7a::1")
+            echo "pong from alpha (fd7a::1) via DERP(fra) in 10ms"
+            echo "pong from alpha (fd7a::1) via 192.0.2.1:1234 in 3ms" ;;
+          "up --accept-dns=false --accept-routes=false --shields-up --timeout=3s")
+            touch "$0.login"
+            exit 1 ;;
+          "up"|"down"|"switch -- 1234"|"logout") ;;
+          *) exit 2 ;;
+        esac
+        """#
+        try stub.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let service = Service(executable: cli)
+        let state = try await service.status()
+        precondition(state.connected && state.Self?.name == "my-mac")
+        let all = state.devices(matching: "")
+        precondition(all.map(\.key) == ["b", "a"])
+        precondition(all.first?.value.address == "100.64.0.2")
+        precondition(state.devices(matching: "ALPHA").first?.value.address == "fd7a::1")
+        precondition(state.devices(matching: "0.2").count == 1)
+        let profiles = try await service.profiles()
+        precondition(profiles.first?.selected == true)
+        try await service.switchTo(profiles[0])
+        let relay = try await service.ping("100.64.0.2")
+        let direct = try await service.ping("fd7a::1")
+        precondition(relay == "DERP(fra) in 10ms" && direct == "192.0.2.1:1234 in 3ms")
+        try await service.disconnect()
+        let reconnect = try await service.connect(signIn: false)
+        precondition(reconnect == nil)
+        try await service.logout()
+        let login = try await service.connect(signIn: true)
+        precondition(login?.path == "/a/example")
+        let invalid = Data(#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com.evil.example/a/x","Peer":null}"#.utf8)
+        let signedOut = try JSONDecoder().decode(Status.self, from: invalid)
+        precondition(signedOut.needsLogin && signedOut.loginURL == nil && signedOut.devices(matching: "").isEmpty)
+        print("Route Menu service tests passed")
+    }
+}
