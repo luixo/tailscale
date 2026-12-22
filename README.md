@@ -4,6 +4,11 @@ https://tailscale.com
 
 Private WireGuard® networks made easy
 
+**[Run Tailscale alongside Cloudflare WARP on macOS](https://github.com/luixo/tailscale/blob/macos/route-service/docs/macos-route-service.md).**
+The `macos/route-service` branch has the routing fix and installer. The guide
+covers building from source, using existing binaries, automatic startup and
+verification after a reboot.
+
 ## Overview
 
 This repository contains the majority of Tailscale's open source code.
