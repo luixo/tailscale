@@ -4,10 +4,45 @@
 package netns
 
 import (
+	"net"
 	"testing"
 
 	"tailscale.com/net/netmon"
 )
+
+func TestTailscaleInterface(t *testing.T) {
+	oldName, _ := netmon.TailscaleInterfaceName()
+	oldIndex, _ := netmon.TailscaleInterfaceIndex()
+	t.Cleanup(func() {
+		netmon.SetTailscaleInterfaceProps(oldName, oldIndex)
+		netmon.RegisterInterfaceGetter(nil)
+	})
+
+	other := &net.Interface{Name: "utun2", Index: 12}
+	ours := &net.Interface{Name: "utun3", Index: 13}
+	cgnat := []net.Addr{&net.IPNet{IP: net.IPv4(100, 96, 0, 1), Mask: net.CIDRMask(32, 32)}}
+	ifaces := []netmon.Interface{
+		{Interface: other, AltAddrs: cgnat},
+		{Interface: ours, AltAddrs: []net.Addr{}},
+	}
+	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) { return ifaces, nil })
+
+	check := func(want *net.Interface) {
+		t.Helper()
+		got, err := tailscaleInterface()
+		if err != nil || got != want {
+			t.Fatalf("tailscaleInterface() = (%v, %v), want (%v, nil)", got, err, want)
+		}
+	}
+	netmon.SetTailscaleInterfaceProps(ours.Name, ours.Index)
+	check(ours) // Before login, only the other VPN has an address.
+	ifaces[1].AltAddrs = cgnat
+	check(ours)
+	ifaces = ifaces[:1]
+	check(nil) // Our device disappeared; don't switch to the other VPN.
+	netmon.SetTailscaleInterfaceProps("", 0)
+	check(other) // Preserve address detection for callers without a known device.
+}
 
 func TestGetInterfaceIndex(t *testing.T) {
 	oldVal := bindToInterfaceByRoute.Load()

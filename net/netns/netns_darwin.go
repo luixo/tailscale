@@ -147,11 +147,20 @@ func getInterfaceIndex(logf logger.Logf, netMon *netmon.Monitor, address string)
 // If none is found, (nil, nil) is returned.
 // A non-nil error is only returned on a problem listing the system interfaces.
 func tailscaleInterface() (*net.Interface, error) {
-	ifs, err := net.Interfaces()
+	ifs, err := netmon.GetInterfaceList()
 	if err != nil {
 		return nil, err
 	}
+	// Prefer the device we created. Another VPN's utun may also have
+	// a 100.64.0.0/10 address. Only guess by address if the name is unset.
+	name, _ := netmon.TailscaleInterfaceName()
 	for _, iface := range ifs {
+		if name != "" {
+			if iface.Name == name {
+				return iface.Interface, nil
+			}
+			continue
+		}
 		if !strings.HasPrefix(iface.Name, "utun") {
 			continue
 		}
@@ -163,7 +172,7 @@ func tailscaleInterface() (*net.Interface, error) {
 			if ipnet, ok := a.(*net.IPNet); ok {
 				nip, ok := netip.AddrFromSlice(ipnet.IP)
 				if ok && tsaddr.IsTailscaleIP(nip.Unmap()) {
-					return &iface, nil
+					return iface.Interface, nil
 				}
 			}
 		}
