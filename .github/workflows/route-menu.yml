@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -14,8 +14,8 @@ jobs:
           ref: macos/route-service
           persist-credentials: false
       - run: sh cmd/route-menu/build.sh
-      - name: Cross-compile for Apple Silicon
-        run: xcrun swiftc -O -parse-as-library -target arm64-apple-macosx13.0 cmd/route-menu/{Service,RouteMenu}.swift -o dist/RouteMenu-arm64
+      - name: Cross-compile for Intel
+        run: xcrun swiftc -O -parse-as-library -target x86_64-apple-macosx13.0 cmd/route-menu/{Service,RouteMenu}.swift -o dist/RouteMenu-x86_64
       - run: |
           xcrun swiftc -parse-as-library cmd/route-menu/{Service,Tests}.swift -o dist/menu-tests
           dist/menu-tests
@@ -23,7 +23,7 @@ jobs:
         run: |
           app="dist/Route Menu.app"
           exe="Contents/MacOS/RouteMenu"
-          lipo -create "$app/$exe" dist/RouteMenu-arm64 -output dist/RouteMenu
+          lipo -create "$app/$exe" dist/RouteMenu-x86_64 -output dist/RouteMenu
           mv dist/RouteMenu "$app/$exe"
           codesign --force --sign - "$app"
           ditto -c -k --keepParent "$app" "$app.zip"
