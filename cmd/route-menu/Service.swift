@@ -83,7 +83,8 @@ struct Service {
         init(_ message: String) { errorDescription = message }
     }
 
-    private func run(_ args: [String]) async throws -> (success: Bool, data: Data) {
+    fileprivate func run(_ args: [String], timeout: Int = 15,
+                         includeErrors: Bool = false) async throws -> (success: Bool, data: Data) {
         try await Task.detached {
             let process = Process()
             let output = Pipe()
@@ -92,9 +93,10 @@ struct Service {
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = output
             // Sign-in links and CLI warnings must stay out of logs and JSON.
-            process.standardError = FileHandle.nullDevice
+            if includeErrors { process.standardError = output }
+            else { process.standardError = FileHandle.nullDevice }
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { [weak process] in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeout)) { [weak process] in
                 if let process, process.isRunning { process.terminate() }
             }
             // Drain large status responses before waiting for the process to exit.
@@ -153,5 +155,74 @@ struct Service {
             throw Failure("No reply from \(address).")
         }
         return String(pong[via.upperBound...])
+    }
+}
+
+struct HomeDNS {
+    static let label = "io.github.luixo.route-menu.home-dns"
+    let router: String
+    let lan: String
+    let away: String
+    let names: [String]
+    let summary: String
+
+    init?(plist: Data, hosts: String) {
+        guard let job = try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any],
+              job["Label"] as? String == Self.label, let args = job["ProgramArguments"] as? [String],
+              args.count == 7, args[2] == "watch" else { return nil }
+        router = args[3]
+        lan = args[4]
+        away = args[5]
+        let hostnames = args[6].split(separator: " ").map(String.init)
+        guard !hostnames.isEmpty else { return nil }
+        names = hostnames
+        let lines = Set(hosts.components(separatedBy: "\n"))
+        let target = [lan, away].first { ip in
+            hostnames.allSatisfy { lines.contains("\(ip) \($0) # \(Self.label)") }
+        }
+        if let target {
+            summary = target == lan ? "Home · \(target)" : "Away · \(target)"
+        } else {
+            summary = "Check /etc/hosts"
+        }
+    }
+
+    static func installed() -> HomeDNS? {
+        let url = URL(fileURLWithPath: "/Library/LaunchDaemons/\(label).plist")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return HomeDNS(plist: data, hosts: (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? "")
+    }
+
+    private static func script() throws -> String {
+        guard let path = Bundle.main.path(forResource: "home-dns", ofType: "sh") else {
+            throw Service.Failure("Missing Home/Away DNS script. Reinstall Route Menu.")
+        }
+        return path
+    }
+
+    static func routers() async throws -> [String] {
+        let shell = Service(executable: URL(fileURLWithPath: "/bin/bash"))
+        let result = try await shell.run([script(), "routers"])
+        guard result.success else { throw Service.Failure("Couldn’t read the current network.") }
+        return String(decoding: result.data, as: UTF8.self).split(separator: "\n").map(String.init)
+    }
+
+    static func configure(_ arguments: [String]) async throws {
+        // Pass data as argv through both interpreters, including paths with spaces or quotes.
+        let source = """
+        on run argv
+            set cmd to "/bin/bash"
+            repeat with arg in argv
+                set cmd to cmd & " " & quoted form of (contents of arg)
+            end repeat
+            do shell script cmd with administrator privileges
+        end run
+        """
+        let prompt = Service(executable: URL(fileURLWithPath: "/usr/bin/osascript"))
+        let result = try await prompt.run(["-e", source, script()] + arguments, timeout: 120, includeErrors: true)
+        guard result.success else {
+            let problem = String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw Service.Failure(problem.isEmpty ? "Administrator approval timed out." : problem)
+        }
     }
 }

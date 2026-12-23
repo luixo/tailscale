@@ -27,6 +27,7 @@ final class MenuModel: ObservableObject {
     @Published var busy: String?
     @Published var message: String?
     @Published var unavailable: String?
+    @Published var homeDNS: HomeDNS?
     private var refreshing = false
 
     var title: String { status?.title ?? (unavailable == nil ? "Checking…" : "Service unavailable") }
@@ -48,6 +49,7 @@ final class MenuModel: ObservableObject {
     }
 
     private func readStatus(accounts: Bool) async {
+        homeDNS = HomeDNS.installed()
         do {
             status = try await service.status()
             unavailable = nil
@@ -90,9 +92,65 @@ struct Panel: View {
     @ObservedObject var model: MenuModel
     @State private var query = ""
     @State private var confirmLogout = false
+    @State private var showDNS = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if showDNS {
+                DNSSettings(model: model)
+            } else {
+                overview
+                if let dns = model.homeDNS {
+                    Button { showDNS = true } label: {
+                        Label(dns.summary, systemImage: "house").font(.callout)
+                    }.buttonStyle(.borderless).help("Home/Away DNS settings")
+                }
+            }
+            if let busy = model.busy {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(busy).lineLimit(1)
+                }
+            } else if let text = model.message {
+                HStack {
+                    Text(text).font(.callout).lineLimit(3).textSelection(.enabled)
+                    Spacer()
+                    Button { model.message = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).help("Dismiss")
+                }
+            }
+            if confirmLogout {
+                Text("Sign out and expire this device’s key? You’ll need to sign in again.")
+                HStack {
+                    Button("Cancel") { confirmLogout = false }
+                    Button("Sign out", role: .destructive) {
+                        confirmLogout = false
+                        model.perform("Signing out…") { try await model.service.logout() }
+                    }
+                }
+            }
+            Divider()
+            if showDNS {
+                Button("Done") { showDNS = false }.disabled(model.busy != nil)
+            } else {
+                footer
+            }
+        }
+        .padding(16)
+        .frame(width: 356)
+        .onAppear {
+            model.refresh(accounts: true)
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        }
+        .onDisappear {
+            query = ""
+            confirmLogout = false
+            model.message = nil
+        }
+    }
+
+    private var overview: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "network")
@@ -127,43 +185,6 @@ struct Panel: View {
                 }
                 if status.connected { peers(status) }
             }
-
-            if let busy = model.busy {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(busy).lineLimit(1)
-                }
-            } else if let text = model.message {
-                HStack {
-                    Text(text).font(.callout).lineLimit(3).textSelection(.enabled)
-                    Spacer()
-                    Button { model.message = nil } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).help("Dismiss")
-                }
-            }
-            if confirmLogout {
-                Text("Sign out and expire this device’s key? You’ll need to sign in again.")
-                HStack {
-                    Button("Cancel") { confirmLogout = false }
-                    Button("Sign out", role: .destructive) {
-                        confirmLogout = false
-                        model.perform("Signing out…") { try await model.service.logout() }
-                    }
-                }
-            }
-            Divider()
-            footer
-        }
-        .padding(16)
-        .frame(width: 356)
-        .onAppear {
-            model.refresh(accounts: true)
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
-        .onDisappear {
-            query = ""
-            confirmLogout = false
-            model.message = nil
         }
     }
 
@@ -242,6 +263,8 @@ struct Panel: View {
                     Button("Sign out…") { confirmLogout = true }.disabled(model.busy != nil)
                 }
                 Divider()
+                Button("Home/Away DNS…") { showDNS = true }
+                    .disabled(model.busy != nil || confirmLogout)
                 Toggle("Launch at login", isOn: Binding(
                     get: { launchAtLogin },
                     set: { enabled in Task { @MainActor in await setLaunchAtLogin(enabled) } }
@@ -269,6 +292,80 @@ struct Panel: View {
         launchAtLogin = SMAppService.mainApp.status == .enabled
         if SMAppService.mainApp.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
+        }
+    }
+}
+
+@MainActor
+private struct DNSSettings: View {
+    @ObservedObject var model: MenuModel
+    @State private var routers: [String] = []
+    @State private var router = ""
+    @State private var lan = ""
+    @State private var away = ""
+    @State private var hosts = ""
+
+    private var names: String {
+        hosts.lowercased().split { $0.isWhitespace || $0 == "," }.joined(separator: " ")
+    }
+
+    private var canInstall: Bool {
+        guard model.busy == nil, !router.isEmpty, !names.isEmpty, !lan.isEmpty,
+              let status = model.status, status.connected else { return false }
+        return status.Peer?.values.contains(where: { $0.address == away }) == true
+    }
+
+    var body: some View {
+        Text("Home/Away DNS").font(.headline)
+        if let dns = model.homeDNS {
+            Label(dns.summary, systemImage: "network")
+            Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
+            Text("Router: \(dns.router)\nHome: \(dns.lan)\nAway: \(dns.away)")
+                .font(.callout).textSelection(.enabled)
+            Text("Remove these settings before changing them or uninstalling Route Menu.")
+                .foregroundStyle(.secondary)
+            Button("Remove Home/Away DNS…", role: .destructive) {
+                model.perform("Removing DNS settings…") { try await HomeDNS.configure(["remove"]) }
+            }.disabled(model.busy != nil)
+        } else {
+            Text("Set up at home. This router’s IP and hardware address identify your home network.")
+            if routers.isEmpty {
+                Text("No router detected. Connect to your home network and try again.")
+                    .foregroundStyle(.secondary)
+                Button("Retry") { Task { await detect() } }
+            } else {
+                Picker("Router", selection: $router) {
+                    ForEach(routers, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
+                .lineLimit(2...4)
+            TextField("Home server’s LAN IPv4 address", text: $lan)
+            Picker("Away", selection: $away) {
+                Text("Choose a Tailscale device").tag("")
+                ForEach(model.status?.devices(matching: "") ?? [], id: \.key) { row in
+                    if let ip = row.value.address, ip.contains(".") {
+                        Text("\(row.value.name) · \(ip)").tag(ip)
+                    }
+                }
+            }
+            Text("Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit. Keep Tailscale connected when away.")
+                .font(.callout).foregroundStyle(.secondary)
+            Button("Enable Home/Away DNS…") {
+                let args = ["install", router, lan.trimmingCharacters(in: .whitespaces), away, names]
+                model.perform("Setting up DNS…") { try await HomeDNS.configure(args) }
+            }
+            .disabled(!canInstall)
+            .task { await detect() }
+        }
+    }
+
+    private func detect() async {
+        do {
+            routers = try await HomeDNS.routers()
+            router = routers.first ?? ""
+        } catch {
+            model.message = error.localizedDescription
         }
     }
 }

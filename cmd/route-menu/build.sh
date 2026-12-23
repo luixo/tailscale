@@ -11,8 +11,10 @@ esac
 
 src=$(dirname "$0")
 app="$PWD/dist/Route Menu.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$src/Info.plist" "$app/Contents/"
+/bin/bash -n "$src/home-dns.sh"
+cp "$src/home-dns.sh" "$app/Contents/Resources/"
 plutil -lint "$app/Contents/Info.plist"
 xcrun swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx13.0" \
     "$src/Service.swift" "$src/RouteMenu.swift" -o "$app/Contents/MacOS/RouteMenu"

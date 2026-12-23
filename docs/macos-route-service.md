@@ -75,6 +75,10 @@ separate from the app and any temporary `--state=mem:` test. The flags keep
 your current DNS, decline advertised subnet routes and block incoming
 tailnet connections.
 
+If your network policy permits tailnet DNS, enable it with
+`sudo /Library/TailscaleRoute/ts set --accept-dns=true` and verify WARP is
+still connected. [Home/Away DNS](#homeaway-dns) works with either setting.
+
 ## 3. Verify now and after a reboot
 
 Replace `PEER_IP` with an online peer's Tailscale IP from `status`:
@@ -155,9 +159,61 @@ showing `DERP` is relayed. Settings lets you switch saved accounts,
 sign out or enable **Launch at login**. Switching accounts loads that
 profile's saved preferences. Quit only closes the app.
 
-To remove the app, turn off Launch at login, quit it and move it to the
-Trash. To revoke socket access, uninstall the service and reinstall in
-CLI-only mode. When updating the app, quit it before rebuilding.
+To remove the app, remove Home/Away DNS if enabled, turn off Launch at
+login, quit it and move it to the Trash. To revoke socket access, uninstall
+the service and reinstall in CLI-only mode. When updating the app, quit it
+before rebuilding.
+
+### Home/Away DNS
+
+Route Menu 1.1 can map specific hostnames to one server's private LAN IPv4
+address at home and its Tailscale IPv4 address elsewhere. This optional
+setting affects **all users of this Mac**. Enable it only if your network
+policy permits local hostname overrides. It leaves WARP, MagicDNS and other
+DNS settings alone.
+
+1. Connect to your home network and Tailscale. If you previously created
+   a broad `/etc/resolver` override just for these names, move that file
+   outside `/etc/resolver` first. Otherwise it will keep sending queries
+   for the rest of the domain to that router when away.
+2. Open **Settings → Home/Away DNS**. Check the detected router IP and
+   hardware address. Enter the exact names (for example, `one.example.test,
+   two.example.test`), the server's LAN address and select the same server
+   under **Away**. Use a stable LAN address or a DHCP reservation.
+3. Click **Enable Home/Away DNS** and approve the administrator prompt.
+   Check the address in Route Menu, then try a phone hotspot with WARP
+   and Tailscale connected. Give macOS about 30 seconds to notice changes.
+   On each network, replace the example below and check the actual destination:
+
+   ```sh
+   dscacheutil -q host -a name one.example.test
+   curl -sS -o /dev/null -w '%{remote_ip} HTTP %{http_code}\n' https://one.example.test/
+   ```
+
+The [helper](../cmd/route-menu/home-dns.sh) runs under `launchd` at boot,
+including when the app is closed. It matches the router's IP **and** MAC
+on an active IPv4 service. A different or missing signature selects Away.
+Router identification is a convenience, not authentication. Keep HTTPS
+certificate checks enabled. The job maintains tagged lines in `/etc/hosts`;
+it doesn't run a DNS server. Apps using their own resolver or cached
+connections may behave differently. `dig` skips the hosts file.
+
+The selected addresses stay fixed even if you disconnect Tailscale or
+switch accounts. Keep the right tailnet connected when away. If the router
+or server address changes, remove the settings and set up again at home.
+On a new Mac, repeat setup and check that the server permits the new
+device's source IP.
+
+**Undo:** Choose **Settings → Home/Away DNS → Remove Home/Away DNS**.
+If the app is gone, run the installed helper directly:
+
+```sh
+sudo /bin/bash /Library/PrivilegedHelperTools/io.github.luixo.route-menu.home-dns remove
+```
+
+This removes the tagged entries, helper and launch job, independently of
+the Tailscale service. Updating the app alone leaves an installed helper
+unchanged; remove and re-enable the feature to upgrade the helper.
 
 ## Troubleshooting
 

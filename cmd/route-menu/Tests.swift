@@ -62,5 +62,23 @@ struct Tests {
         let signedOut = try JSONDecoder().decode(Status.self, from: invalid)
         precondition(signedOut.needsLogin && signedOut.loginURL == nil && signedOut.devices(matching: "").isEmpty)
         print("Route Menu service tests passed")
+
+        let job: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
+            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab", "10.1.2.3", "100.64.0.3", "one.test two.test"
+        ]]
+        let plist = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
+        func summary(_ ip: String) -> String? {
+            let hosts = ["one.test", "two.test"].map { "\(ip) \($0) # \(HomeDNS.label)" }.joined(separator: "\n")
+            return HomeDNS(plist: plist, hosts: hosts)?.summary
+        }
+        precondition(summary("10.1.2.3") == "Home · 10.1.2.3")
+        precondition(summary("100.64.0.3") == "Away · 100.64.0.3")
+        precondition(HomeDNS(plist: plist, hosts: "")?.summary == "Check /etc/hosts")
+        let dnsTests = Process()
+        dnsTests.executableURL = URL(fileURLWithPath: "/bin/bash")
+        dnsTests.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("home-dns-test.sh").path]
+        try dnsTests.run()
+        dnsTests.waitUntilExit()
+        precondition(dnsTests.terminationStatus == 0)
     }
 }
