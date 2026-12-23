@@ -74,6 +74,11 @@ struct Tests {
         precondition(summary("10.1.2.3") == "Home · 10.1.2.3")
         precondition(summary("100.64.0.3") == "Away · 100.64.0.3")
         precondition(HomeDNS(plist: plist, hosts: "")?.summary == "Check /etc/hosts")
+        precondition(HomeDNS.rule("Example.test", wholeDomain: true) == "*.example.test")
+        precondition(HomeDNS.rule("*.EXAMPLE.test.", wholeDomain: true) == "*.example.test")
+        precondition(HomeDNS.rule("a.test b.test", wholeDomain: true) == nil)
+        precondition(HomeDNS.rule("*.example.test", wholeDomain: false) == nil)
+        precondition(HomeDNS.rule("A.test, b.test", wholeDomain: false) == "a.test b.test")
         let router = "10.1.2.1@02:12:34:56:78:ab"
         let current = ["10.9.8.1@02:00:00:00:00:01", "10.1.2.1@02:12:34:56:78:cd"]
         precondition(HomeDNS.normalizedMAC(" 02-12-34-56-78-AB ") == "02:12:34:56:78:ab")

@@ -49,7 +49,7 @@ final class MenuModel: ObservableObject {
     }
 
     private func readStatus(accounts: Bool) async {
-        homeDNS = HomeDNS.installed()
+        homeDNS = await HomeDNS.installed()
         do {
             status = try await service.status()
             unavailable = nil
@@ -305,10 +305,9 @@ private struct DNSSettings: View {
     @State private var lan = ""
     @State private var away = ""
     @State private var hosts = ""
+    @State private var wholeDomain = true
 
-    private var names: String {
-        hosts.lowercased().split { $0.isWhitespace || $0 == "," }.joined(separator: " ")
-    }
+    private var rule: String? { HomeDNS.rule(hosts, wholeDomain: wholeDomain) }
 
     private var identity: String { model.homeDNS?.router ?? router }
     private var routerIP: String { String(identity.prefix { $0 != "@" }) }
@@ -316,7 +315,7 @@ private struct DNSSettings: View {
     private var mac: String? { HomeDNS.normalizedMAC(draftMAC ?? savedMAC) }
 
     private var canInstall: Bool {
-        guard model.busy == nil, !router.isEmpty, mac != nil, !names.isEmpty, !lan.isEmpty,
+        guard model.busy == nil, !router.isEmpty, mac != nil, rule != nil, !lan.isEmpty,
               let status = model.status, status.connected else { return false }
         return status.Peer?.values.contains(where: { $0.address == away }) == true
     }
@@ -354,7 +353,11 @@ private struct DNSSettings: View {
             .onChange(of: identity) { _ in draftMAC = nil }
         if let dns = model.homeDNS {
             Label(dns.summary, systemImage: "network")
-            Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
+            if let domain = dns.domain {
+                Text("\(domain) and all subdomains").textSelection(.enabled)
+            } else {
+                Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
+            }
             Text("Home: \(dns.lan)\nAway: \(dns.away)")
                 .font(.callout).textSelection(.enabled)
             Text("Home router: \(routerIP)")
@@ -382,8 +385,18 @@ private struct DNSSettings: View {
                 }.disabled(model.busy != nil)
                 macEditor
             }
-            TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
-                .lineLimit(2...4)
+            Picker("DNS scope", selection: $wholeDomain) {
+                Text("Domain + subdomains").tag(true)
+                Text("Exact names").tag(false)
+            }.pickerStyle(.segmented).labelsHidden()
+            if wholeDomain {
+                TextField("Domain, e.g. example.test", text: $hosts)
+                Text("All names in this domain, including public ones, will point to this server.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
+                    .lineLimit(2...4)
+            }
             TextField("Home server’s LAN IPv4 address", text: $lan)
             Picker("Away", selection: $away) {
                 Text("Choose a Tailscale device").tag("")
@@ -393,11 +406,13 @@ private struct DNSSettings: View {
                     }
                 }
             }
-            Text("Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit. Keep Tailscale connected when away.")
+            Text(wholeDomain
+                ? "Administrator approval installs a local DNS helper for this domain for all users. It runs even after you quit."
+                : "Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Enable Home/Away DNS…") {
-                guard let mac else { return }
-                var args = ["install", router, lan.trimmingCharacters(in: .whitespaces), away, names]
+                guard let mac, let rule else { return }
+                var args = ["install", router, lan.trimmingCharacters(in: .whitespaces), away, rule]
                 if mac != savedMAC { args.append(mac) }
                 model.perform("Setting up DNS…") { try await HomeDNS.configure(args) }
             }

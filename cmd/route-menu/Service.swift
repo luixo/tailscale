@@ -164,7 +164,32 @@ struct HomeDNS {
     let lan: String
     let away: String
     let names: [String]
-    let summary: String
+    private var current: String?
+
+    var domain: String? {
+        guard names.count == 1, names[0].hasPrefix("*.") else { return nil }
+        return String(names[0].dropFirst(2))
+    }
+
+    var summary: String {
+        if current == lan { return "Home · \(lan)" }
+        if current == away { return "Away · \(away)" }
+        return domain == nil ? "Check /etc/hosts" : "Check local DNS helper"
+    }
+
+    static func rule(_ input: String, wholeDomain: Bool) -> String? {
+        let parts = input.lowercased().split { $0.isWhitespace || $0 == "," }
+        guard !parts.isEmpty else { return nil }
+        if !wholeDomain {
+            return input.contains("*") ? nil : parts.joined(separator: " ")
+        }
+        guard parts.count == 1 else { return nil }
+        var zone = String(parts[0])
+        if zone.hasPrefix("*.") { zone.removeFirst(2) }
+        if zone.hasSuffix(".") { zone.removeLast() }
+        guard zone.contains("."), !zone.contains("*"), !zone.hasPrefix(".") else { return nil }
+        return "*." + zone
+    }
 
     init?(plist: Data, hosts: String) {
         guard let job = try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any],
@@ -176,21 +201,25 @@ struct HomeDNS {
         let hostnames = args[6].split(separator: " ").map(String.init)
         guard !hostnames.isEmpty else { return nil }
         names = hostnames
+        guard domain == nil else { return }
         let lines = Set(hosts.components(separatedBy: "\n"))
-        let target = [lan, away].first { ip in
+        current = [lan, away].first { ip in
             hostnames.allSatisfy { lines.contains("\(ip) \($0) # \(Self.label)") }
-        }
-        if let target {
-            summary = target == lan ? "Home · \(target)" : "Away · \(target)"
-        } else {
-            summary = "Check /etc/hosts"
         }
     }
 
-    static func installed() -> HomeDNS? {
+    static func installed() async -> HomeDNS? {
         let url = URL(fileURLWithPath: "/Library/LaunchDaemons/\(label).plist")
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return HomeDNS(plist: data, hosts: (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? "")
+        let hosts = (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? ""
+        guard var dns = HomeDNS(plist: data, hosts: hosts) else { return nil }
+        if dns.domain != nil {
+            let shell = Service(executable: URL(fileURLWithPath: "/bin/bash"))
+            if let result = try? await shell.run([script(), "answer", dns.names[0]]), result.success {
+                dns.current = String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return dns
     }
 
     private static func script() throws -> String {

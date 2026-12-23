@@ -9,6 +9,9 @@ label=io.github.luixo.route-menu.home-dns
 plist=/Library/LaunchDaemons/$label.plist
 helper=/Library/PrivilegedHelperTools/$label
 hosts=/etc/hosts
+resolvers=/etc/resolver
+port=15353
+zone=
 
 die() { echo "$*" >&2; exit 1; }
 
@@ -36,19 +39,29 @@ validate_ip() {
     fi
 }
 
-validate() {
-    local router='^([0-9]{1,3}\.){3}[0-9]{1,3}@([0-9a-f]{2}:){5}[0-9a-f]{2}$'
+validate_names() {
     local part='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
     local fqdn="^($part\.)+$part$"
     local names='^[a-z0-9.-]+( [a-z0-9.-]+)*$' name
+    zone=
+    if [[ $1 == \*.* ]]; then
+        zone=${1#*.}
+        [[ $zone != *" "* ]] || die "Enter a single domain."
+        set -- "$zone"
+    fi
+    [[ $1 =~ $names && ${#1} -le 2048 ]] || die "Enter a domain or space-separated hostnames."
+    for name in $1; do
+        [[ ${#name} -le 253 && $name =~ $fqdn && ! $name =~ ^[0-9.]+$ ]] ||
+            die "Use full DNS names without schemes or paths."
+    done
+}
+
+validate() {
+    local router='^([0-9]{1,3}\.){3}[0-9]{1,3}@([0-9a-f]{2}:){5}[0-9a-f]{2}$'
     [[ $1 =~ $router && $1 != *@00:00:00:00:00:00 ]] || die "Invalid router."
     validate_ip "$2" home
     validate_ip "$3" away
-    [[ $4 =~ $names && ${#4} -le 2048 ]] || die "Enter space-separated hostnames."
-    for name in $4; do
-        [[ ${#name} -le 253 && $name =~ $fqdn && ! $name =~ ^[0-9.]+$ ]] ||
-            die "Use full hostnames without schemes, paths or wildcards."
-    done
+    validate_names "$4"
 }
 
 # Update only tagged lines. Preserve permissions and avoid replacing concurrent edits.
@@ -90,9 +103,60 @@ apply() {
     local address=$3
     if routers | grep -Fx "$1" >/dev/null; then address=$2; fi
     if [[ $address != "$previous" ]]; then
-        rewrite "$address" "$4"
+        if [[ -n $zone ]]; then
+            printf '%s\n' "$address"
+        else
+            rewrite "$address" "$4"
+        fi
         previous=$address
     fi
+}
+
+watch_network() {
+    # DHCP can learn the gateway MAC after the route changes.
+    while :; do
+        apply "$@"
+        read -r -t 30 _ || sleep 1
+    done < <(notifyutil -w com.apple.system.config.network_change)
+}
+
+resolver_file() {
+    printf '# %s\nnameserver 127.0.0.1\nport %s\n' "$label" "$port"
+}
+
+answer() {
+    dig +time=1 +tries=1 +short @127.0.0.1 -p "$port" -t A -q "$zone."
+}
+
+check_server() {
+    local ip delay
+    for delay in 0 1 1 2; do
+        sleep "$delay"
+        if ip=$(answer) && [[ $ip == "$1" || $ip == "$2" ]]; then return; fi
+    done
+    die "Local DNS did not start on 127.0.0.1:$port."
+}
+
+check_zone() {
+    local file
+    [[ -x /usr/bin/perl && -x /usr/bin/dig ]] || die "Domain mode requires macOS system Perl and dig."
+    [[ ! -L $resolvers ]] || die "Unexpected resolver directory symlink."
+    for file in "$resolvers/$zone" "$resolvers/"*."$zone"; do
+        [[ ! -e $file && ! -L $file ]] || die "Existing DNS override: $file. Move it outside /etc/resolver first."
+    done
+    awk -v zone="$zone" '{
+        sub(/#.*/, "")
+        for (i = 2; i <= NF; i++) {
+            name = tolower($i)
+            sub(/\.$/, "", name)
+            if (name == zone || substr(name, length(name) - length(zone)) == "." zone) exit 1
+        }
+    }' "$hosts" || die "Check /etc/hosts for conflicting entries for $zone."
+    /usr/bin/perl -MIO::Socket::INET -e '
+        my %bind = (LocalAddr => "127.0.0.1", LocalPort => shift);
+        my $udp = IO::Socket::INET->new(%bind, Proto => "udp") or exit 1;
+        IO::Socket::INET->new(%bind, Proto => "tcp", Listen => 1, ReuseAddr => 1) or exit 1;
+    ' "$port" || die "Local DNS port $port is in use."
 }
 
 loaded() { launchctl print "system/$label" >/dev/null 2>&1; }
@@ -114,26 +178,52 @@ set_mac() (
     cp -p "$plist" "$backup"
     if loaded; then launchctl bootout "system/$label"; fi
     trap '
+        if loaded; then launchctl bootout "system/$label"; fi
         mv -f "$backup" "$plist"
         launchctl bootstrap system "$plist" || echo "Could not restart Home/Away DNS." >&2
         previous=
-        apply "$old" "$lan" "$away" "$names"
+        if [[ -z $zone ]]; then apply "$old" "$lan" "$away" "$names"; fi
     ' EXIT
     plutil -replace ProgramArguments.3 -string "$new" "$plist"
-    apply "$new" "$lan" "$away" "$names"
+    if [[ -z $zone ]]; then apply "$new" "$lan" "$away" "$names"; fi
     launchctl bootstrap system "$plist"
+    if [[ -n $zone ]]; then check_server "$lan" "$away"; fi
     trap - EXIT
     rm -f "$backup"
 )
 
 [[ $(uname -s) == Darwin ]] || die "Requires macOS."
 if [[ ${1:-} == routers ]]; then routers; exit; fi
+if [[ ${1:-} == answer && $# == 2 ]]; then
+    validate_names "$2"
+    [[ -n $zone ]] || die "Expected a domain."
+    answer
+    exit
+fi
+if [[ ${1:-} == watch && $# == 5 ]]; then
+    shift
+    validate "$@"
+    if [[ -n $zone ]]; then
+        [[ $(id -u) != 0 ]] || die "The DNS listener must run unprivileged."
+        exec /usr/bin/perl "$helper.pl" "$zone" "$port" < <(watch_network "$@")
+    fi
+    [[ $(id -u) == 0 ]] || die "Host overrides require administrator privileges."
+    watch_network "$@"
+fi
 [[ $(id -u) == 0 ]] || die "Run with administrator privileges."
 case "${1:-}" in
     remove)
         [[ -f $plist && ! -L $plist ]] || die "Home/Away DNS is not installed."
+        validate_names "$(plutil -extract ProgramArguments.6 raw -o - "$plist")"
+        if [[ -n $zone && ( -e $resolvers/$zone || -L $resolvers/$zone ) ]]; then
+            if [[ -L $resolvers || -L $resolvers/$zone || ! -f $resolvers/$zone ]] ||
+                ! resolver_file | cmp -s - "$resolvers/$zone"; then
+                die "Resolver changed. Check $resolvers/$zone before removing."
+            fi
+            rm "$resolvers/$zone"
+        fi
         if loaded; then launchctl bootout "system/$label"; fi
-        rewrite "" ""
+        if [[ -n $zone ]]; then rm -f "$helper.pl"; else rewrite "" ""; fi
         rm -f "$plist" "$helper"
         exit ;;
     set-mac)
@@ -141,22 +231,12 @@ case "${1:-}" in
         set_mac "$2" "$3"
         exit ;;
     install) [[ $# == 5 || $# == 6 ]] || die "Expected router, LAN IP, Tailscale IP, hostnames and optional MAC." ;;
-    watch) [[ $# == 5 ]] || die "Expected router, LAN IP, Tailscale IP and hostnames." ;;
     *) die "Expected routers, install, set-mac, watch or remove." ;;
 esac
-mode=$1
 shift
 validate "$@"
 
-if [[ $mode == watch ]]; then
-    # Recheck periodically too: DHCP can learn the gateway MAC after the route changes.
-    while :; do
-        apply "$@"
-        read -r -t 30 _ || sleep 1
-    done < <(notifyutil -w com.apple.system.config.network_change)
-fi
-
-if loaded || [[ -e $plist || -L $plist || -e $helper || -L $helper ]]; then
+if loaded || [[ -e $plist || -L $plist || -e $helper || -L $helper || -e $helper.pl || -L $helper.pl ]]; then
     die "Home/Away DNS already exists. Remove it before changing settings."
 fi
 routers | grep -Fx "$1" >/dev/null || die "Reconnect to the selected home router."
@@ -164,9 +244,15 @@ if [[ $# == 5 ]]; then
     set -- "${1%@*}@$5" "$2" "$3" "$4"
     validate "$@"
 fi
+user=
+if [[ -n $zone ]]; then
+    check_zone
+    user='<key>UserName</key><string>nobody</string>'
+fi
 mkdir -p "${helper%/*}"
 install -o root -g wheel -m 755 "$0" "$helper"
-trap 'rm -f "$plist" "$helper"' EXIT
+trap 'rm -f "$plist" "$helper" "$helper.pl"' EXIT
+if [[ -n $zone ]]; then install -o root -g wheel -m 644 "$(dirname "$0")/domain-dns.pl" "$helper.pl"; fi
 # All interpolated values have passed the ASCII allowlists above.
 cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -174,6 +260,7 @@ cat > "$plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>Label</key><string>$label</string>
+    $user
     <key>ProgramArguments</key>
     <array>
         <string>/bin/bash</string><string>$helper</string><string>watch</string>
@@ -186,7 +273,15 @@ EOF
 chown root:wheel "$plist"
 chmod 644 "$plist"
 plutil -lint "$plist"
-apply "$@"
-trap 'rewrite "" ""; rm -f "$plist" "$helper"' EXIT
-launchctl bootstrap system "$plist"
+if [[ -n $zone ]]; then
+    launchctl bootstrap system "$plist"
+    trap 'launchctl bootout "system/$label"; rm -f "$plist" "$helper" "$helper.pl"' EXIT
+    check_server "$2" "$3"
+    mkdir -p "$resolvers"
+    (set -C; resolver_file > "$resolvers/$zone")
+else
+    apply "$@"
+    trap 'rewrite "" ""; rm -f "$plist" "$helper"' EXIT
+    launchctl bootstrap system "$plist"
+fi
 trap - EXIT

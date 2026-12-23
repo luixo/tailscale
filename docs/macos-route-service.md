@@ -166,27 +166,40 @@ before rebuilding.
 
 ### Home/Away DNS
 
-Route Menu can map specific hostnames to one server's private LAN IPv4
-address at home and its Tailscale IPv4 address elsewhere. This optional
+Route Menu maps a domain or a list of hostnames to one server's private LAN
+IPv4 address at home and its Tailscale IPv4 address elsewhere. This optional
 setting affects **all users of this Mac**. Enable it only if your network
-policy permits local hostname overrides. It leaves WARP, MagicDNS and other
-DNS settings alone.
+policy permits local DNS overrides. Other domains keep their existing DNS
+configuration, including WARP and MagicDNS.
 
-1. Connect to your home network and Tailscale. If you previously created
-   a broad `/etc/resolver` override just for these names, move that file
-   outside `/etc/resolver` first. Otherwise it will keep sending queries
-   for the rest of the domain to that router when away.
-2. Open **Settings → Home/Away DNS**. Check the detected router IP and
-   hardware address. Enter the exact names (for example, `one.example.test,
-   two.example.test`), the server's LAN address and select the same server
-   under **Away**. Use a stable LAN address or a DHCP reservation.
+**Upgrading from exact names:** Your existing rule keeps its original scope.
+To cover a whole domain, note the addresses and router MAC, then choose
+**Remove Home/Away DNS** before enabling the new rule. This also replaces
+the installed helper. The Tailscale service and login stay in place.
+
+1. Connect to your home network and Tailscale. Check for conflicting entries
+   in `/etc/hosts` and `/etc/resolver`. If you previously created a manual
+   resolver for this domain, move it outside `/etc/resolver` first. Leave
+   managed settings alone.
+2. Open **Settings → Home/Away DNS**. Check the router IP and MAC, choose
+   the scope below, enter the server's LAN address and select the same
+   server under **Away**. Use a stable LAN address or a DHCP reservation.
+   - **Domain + subdomains** (default): enter `example.test` or
+     `*.example.test`. Both include `example.test` itself, `one.example.test`
+     and any future name at any depth, such as `new.app.example.test`.
+     **Public names in this domain also point to your server.** The helper
+     answers IPv4 queries locally. Other records, including AAAA, HTTPS,
+     MX and TXT, are hidden for this zone.
+   - **Exact names:** enter `one.example.test, two.example.test`. Only the
+     listed names get tagged lines in `/etc/hosts`.
 3. Click **Enable Home/Away DNS** and approve the administrator prompt.
    Check the address in Route Menu, then try a phone hotspot with WARP
    and Tailscale connected. Give macOS about 30 seconds to notice changes.
    On each network, replace the example below and check the actual destination:
 
    ```sh
-   dscacheutil -q host -a name one.example.test
+   dscacheutil -q host -a name example.test
+   dscacheutil -q host -a name new.app.example.test
    curl -sS -o /dev/null -w '%{remote_ip} HTTP %{http_code}\n' https://one.example.test/
    ```
 
@@ -194,9 +207,18 @@ The [helper](../cmd/route-menu/home-dns.sh) runs under `launchd` at boot,
 including when the app is closed. It matches the router's IP **and** MAC
 on an active IPv4 service. A different or missing signature selects Away.
 Router identification is a convenience, not authentication. Keep HTTPS
-certificate checks enabled. The job maintains tagged lines in `/etc/hosts`;
-it doesn't run a DNS server. Apps using their own resolver or cached
-connections may behave differently. `dig` skips the hosts file.
+certificate checks enabled. DNS only selects an address. Your server still
+needs a matching route and TLS certificate for each service.
+
+In domain mode, `/etc/resolver/example.test` directs only this zone to the
+[bundled DNS helper](../cmd/route-menu/domain-dns.pl). It runs as `nobody`
+on `127.0.0.1:15353` (UDP and TCP), uses a five-second TTL, refuses other
+domains and never forwards queries. It uses macOS's `/usr/bin/perl` and
+`/usr/bin/dig`; no Homebrew service is required. The installer checks for
+port and resolver conflicts and verifies the listener before enabling it.
+Check the helper directly with `dig @127.0.0.1 -p 15353 example.test A`.
+Plain `dig` skips macOS split DNS and `/etc/hosts`. Apps with their own DNS
+or cached connections may behave differently.
 
 **Change the router MAC:** Enabling Home/Away DNS saves the detected MAC
 unless you edit it. To change it later, open **Settings → Home/Away DNS**,
@@ -219,9 +241,11 @@ If the app is gone, run the installed helper directly:
 sudo /bin/bash /Library/PrivilegedHelperTools/io.github.luixo.route-menu.home-dns remove
 ```
 
-This removes the tagged entries, helper and launch job, independently of
-the Tailscale service. Updating the app alone leaves an installed helper
-unchanged; remove and re-enable the feature to upgrade the helper.
+This removes the managed resolver file or tagged entries, helper and launch
+job, independently of the Tailscale service. If the resolver was edited,
+review it and move it outside `/etc/resolver` before retrying removal.
+Updating the app alone leaves an installed helper unchanged; remove and
+re-enable the feature to upgrade the helper.
 
 ## Troubleshooting
 

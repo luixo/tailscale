@@ -4,9 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(mktemp -d "${TMPDIR:-/tmp}/route-dns.XXXXXX")
-export root
-trap 'rm -rf "$root"' EXIT
-mkdir "$root/LaunchDaemons"
+testport=$(/usr/bin/perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(LocalAddr=>"127.0.0.1", Listen=>1)->sockport')
+export root testport
+trap 'if [[ -f $root/pid ]]; then kill "$(cat "$root/pid")" 2>/dev/null || :; fi; rm -rf "$root"' EXIT
+mkdir "$root/LaunchDaemons" "$root/resolver"
+mkfifo "$root/updates"
+cp domain-dns.pl "$root/"
 script="$root/Route Menu.sh"
 cat > "$script" <<'MOCK'
 uname() { echo Darwin; }
@@ -37,8 +40,23 @@ launchctl() {
         print) [[ -e $root/loaded ]] ;;
         bootstrap)
             if [[ -e $root/fail ]]; then rm "$root/fail"; return 1; fi
+            if [[ -f $helper.pl ]]; then
+                local args=() i
+                for i in 3 4 5 6; do
+                    args+=("$(plutil -extract "ProgramArguments.$i" raw -o - "$plist")")
+                done
+                /usr/bin/perl "$helper.pl" "$zone" "$port" <> "$root/updates" &
+                echo "$!" > "$root/pid"
+                previous=
+                apply "${args[@]}" > "$root/updates"
+            fi
             touch "$root/loaded" ;;
-        bootout) rm "$root/loaded" ;;
+        bootout)
+            if [[ -f $root/pid ]]; then
+                kill "$(cat "$root/pid")"
+                rm "$root/pid"
+            fi
+            rm "$root/loaded" ;;
         *) exit 2 ;;
     esac
 }
@@ -46,6 +64,7 @@ MOCK
 # Expand $root in the generated script.
 # shellcheck disable=SC2016
 sed -e 's@=/Library/@=$root/@' -e 's@^hosts=/etc/hosts@hosts=$root/hosts@' \
+    -e 's@^resolvers=/etc/resolver@resolvers=$root/resolver@' -e 's/^port=15353/port=$testport/' \
     -e 's/read -r -t 30 _ || sleep 1/exit 0/' home-dns.sh >> "$script"
 
 label=io.github.luixo.route-menu.home-dns
@@ -77,7 +96,9 @@ reject "$router" 10.1.2.999 100.64.0.3 "$names"
 reject "$router" 10.1.2.3 100.128.0.3 "$names"
 reject "$router" 10.1.2.3 100.64.0.3 'name.test</string>'
 reject "$router" 10.1.2.3 100.64.0.3 $'one.test\n127.0.0.1 other.test'
-reject "$router" 10.1.2.3 100.64.0.3 '*.example.test'
+reject "$router" 10.1.2.3 100.64.0.3 '*.example.test other.test'
+reject "$router" 10.1.2.3 100.64.0.3 '*.test'
+reject "$router" 10.1.2.3 100.64.0.3 '*.../etc/hosts'
 reject "${args[@]}" 'invalid'
 touch "$root/fail"
 reject "${args[@]}"
@@ -124,4 +145,42 @@ echo '# added later' >> "$root/original"
 run remove
 cmp "$root/original" "$root/hosts"
 [[ ! -e $helper && ! -e $plist && ! -e $root/loaded ]]
+
+domain=("$router" 10.1.2.3 100.64.0.3 '*.example.test')
+resolver=$root/resolver/example.test
+echo 'nameserver 10.1.2.1' > "$resolver"
+reject "${domain[@]}"
+grep -Fq 'nameserver 10.1.2.1' "$resolver"
+rm "$resolver"
+echo '10.1.2.3 sub.example.test' >> "$root/hosts"
+if run install "${domain[@]}" 2>/dev/null; then exit 1; fi
+cp "$root/original" "$root/hosts"
+touch "$root/fail"
+reject "${domain[@]}"
+[[ ! -e $resolver && ! -e $helper.pl ]]
+run install "${domain[@]}"
+grep -Fq '<string>nobody</string>' "$plist"
+grep -Fxq 'nameserver 127.0.0.1' "$resolver"
+grep -Fxq "port $testport" "$resolver"
+cmp "$root/original" "$root/hosts"
+query() { dig +time=1 +tries=1 +short @127.0.0.1 -p "$testport" "$@"; }
+[[ $(run answer '*.example.test') == 10.1.2.3 ]]
+[[ $(query "new-$$.example.test." A) == 10.1.2.3 ]]
+[[ $(query nested.deep.Example.test. A +tcp) == 10.1.2.3 ]]
+[[ -z $(query example.test. AAAA) ]]
+[[ -z $(query example.test. TXT) ]]
+query notexample.test. A +noshort +noall +comments | grep -q 'status: REFUSED'
+query example.test.invalid. A +noshort +noall +comments | grep -q 'status: REFUSED'
+echo '100.64.0.3' > "$root/updates"
+[[ $(query next.example.test. A) == 100.64.0.3 ]]
+run set-mac "$router" "$other"
+[[ $(run answer '*.example.test') == 100.64.0.3 ]]
+cp "$resolver" "$root/managed"
+echo '# local edit' >> "$resolver"
+if run remove 2>/dev/null; then exit 1; fi
+grep -Fq 'local edit' "$resolver"
+cp "$root/managed" "$resolver"
+run remove
+cmp "$root/original" "$root/hosts"
+[[ ! -e $resolver && ! -e $helper.pl && ! -e $helper && ! -e $plist && ! -e $root/loaded ]]
 echo "Home/Away DNS tests passed"
