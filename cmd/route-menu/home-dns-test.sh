@@ -13,7 +13,7 @@ cp domain-dns.pl "$root/"
 script="$root/Route Menu.sh"
 cat > "$script" <<'MOCK'
 uname() { echo Darwin; }
-id() { echo 0; }
+id() { echo "${mock_uid:-0}"; }
 scutil() { cat "$root/network"; }
 notifyutil() { :; }
 dig() {
@@ -51,22 +51,20 @@ launchctl() {
         print) [[ -e $root/loaded ]] ;;
         bootstrap)
             if [[ -e $root/fail ]]; then rm "$root/fail"; return 1; fi
-            if [[ -f $helper.pl ]]; then
-                local args=() i zones
-                for i in 3 4 5 6; do
-                    args+=("$(plutil -extract "ProgramArguments.$i" raw -o - "$plist")")
-                done
-                validate_names "${args[3]}"
-                /usr/bin/perl "$helper.pl" "$zones" "$port" <> "$root/updates" &
-                echo "$!" > "$root/pid"
-                previous=
-                apply "${args[@]}" > "$root/updates"
-                if [[ -f $root/conflict ]]; then
-                    mv "$root/conflict" "$root/resolver/late.test"
-                fi
-                if [[ -f $root/edited ]]; then
-                    mv "$root/edited" "$root/resolver/other.test"
-                fi
+            local args=() i zones
+            for i in 3 4 5 6; do
+                args+=("$(plutil -extract "ProgramArguments.$i" raw -o - "$plist")")
+            done
+            validate_domains "${args[3]}"
+            /usr/bin/perl "$helper.pl" "$zones" "$port" <> "$root/updates" &
+            echo "$!" > "$root/pid"
+            previous=
+            apply "${args[@]}" > "$root/updates"
+            if [[ -f $root/conflict ]]; then
+                mv "$root/conflict" "$root/resolver/late.test"
+            fi
+            if [[ -f $root/edited ]]; then
+                mv "$root/edited" "$root/resolver/other.test"
             fi
             touch "$root/loaded" ;;
         bootout)
@@ -79,30 +77,31 @@ launchctl() {
     esac
 }
 MOCK
-# Expand $root in the generated script.
+# The mock launch job owns the listener. Feed it one watcher event at a time.
 # shellcheck disable=SC2016
 sed -e 's@=/Library/@=$root/@' -e 's@^hosts=/etc/hosts@hosts=$root/hosts@' \
     -e 's@^resolvers=/etc/resolver@resolvers=$root/resolver@' -e 's/^port=15353/port=$testport/' \
+    -e 's@^    exec /usr/bin/perl .*@    watch_network "$1" "$2" "$3"@' \
     -e 's/read -r -t 30 _ || sleep 1/exit 0/' home-dns.sh >> "$script"
 
 label=io.github.luixo.route-menu.home-dns
 helper=$root/PrivilegedHelperTools/$label
 plist=$root/LaunchDaemons/$label.plist
 router=10.1.2.1@02:12:34:56:78:ab
-names="one.example.test two.example.test"
+names='*.example.test'
 args=("$router" 10.1.2.3 100.64.0.3 "$names")
 run() { /bin/bash "$script" "$@"; }
 reject() {
     if run install "$@" >/dev/null 2>&1; then echo "Unexpected install success" >&2; exit 1; fi
-    [[ ! -e $helper && ! -e $plist && ! -e $root/loaded ]]
+    [[ ! -e $helper && ! -e $helper.pl && ! -e $plist && ! -e $root/loaded ]]
     cmp "$root/original" "$root/hosts"
 }
 network() {
     echo "  NetworkSignature : IPv4.Router=10.1.2.1;IPv4.RouterHardwareAddress=$1" > "$root/network"
 }
-expect() {
-    { cat "$root/original"; for name in $names; do echo "$1 $name # $label"; done; } | cmp - "$root/hosts"
-}
+query() { dig +time=1 +tries=1 +short @127.0.0.1 -p "$testport" "$@"; }
+expect() { [[ $(query app.example.test. A) == "$1" ]]; }
+event() { mock_uid=1 /bin/bash "$helper" watch "$@" > "$root/updates"; }
 
 printf '# existing\n127.0.0.1\tlocalhost  # keep me\n::1 localhost\n' > "$root/original"
 cp "$root/original" "$root/hosts"
@@ -116,6 +115,8 @@ reject "$router" 'beta.home.arpa</string>' beta.example.ts.net "$names"
 reject "$router" beta.home.arpa beta.example.test "$names"
 reject "$router" 10.1.2.3 100.64.0.3 'name.test</string>'
 reject "$router" 10.1.2.3 100.64.0.3 $'one.test\n127.0.0.1 other.test'
+reject "$router" 10.1.2.3 100.64.0.3 'one.test'
+reject "$router" 10.1.2.3 100.64.0.3 'one.test two.test'
 reject "$router" 10.1.2.3 100.64.0.3 '*.example.test other.test'
 reject "$router" 10.1.2.3 100.64.0.3 'other.test *.example.test'
 reject "$router" 10.1.2.3 100.64.0.3 '*.example.test *.example.test'
@@ -138,6 +139,8 @@ grep -Fq "10.1.2.1@$other" "$plist"
 run remove
 run install "${args[@]}"
 [[ -f $plist && -f $root/loaded ]]
+grep -Fq '<string>nobody</string>' "$plist"
+if run watch "${args[@]}" 2>/dev/null; then exit 1; fi
 expect 10.1.2.3
 cp "$plist" "$root/before"
 if run set-mac "$router" 00:00:00:00:00:00 2>/dev/null; then exit 1; fi
@@ -156,13 +159,13 @@ expect 100.64.0.3
 run set-mac "10.1.2.1@$other" "${router#*@}"
 expect 10.1.2.3
 network 02:12:34:56:78:CD
-/bin/bash "$helper" watch "${args[@]}"
+event "${args[@]}"
 expect 100.64.0.3
 : > "$root/network"
-/bin/bash "$helper" watch "${args[@]}"
+event "${args[@]}"
 expect 100.64.0.3
 network 02:12:34:56:78:AB
-/bin/bash "$helper" watch "${args[@]}"
+event "${args[@]}"
 expect 10.1.2.3
 echo '# added later' >> "$root/hosts"
 echo '# added later' >> "$root/original"
@@ -176,19 +179,19 @@ echo 100.64.1.8 > "$root/peer"
 run install "${named[@]}"
 expect 10.1.2.7
 echo 10.1.2.9 > "$root/lan"
-/bin/bash "$helper" watch "${named[@]}"
+event "${named[@]}"
 expect 10.1.2.9
 echo 203.0.113.1 > "$root/lan"
-/bin/bash "$helper" watch "${named[@]}"
-expect 0.0.0.0
+event "${named[@]}"
+query app.example.test. A +noshort +noall +comments | grep -q 'status: SERVFAIL'
 network 02:12:34:56:78:CD
-/bin/bash "$helper" watch "${named[@]}"
+event "${named[@]}"
 expect 100.64.1.8
 echo 10.1.2.7 > "$root/peer"
-/bin/bash "$helper" watch "${named[@]}"
-expect 0.0.0.0
+event "${named[@]}"
+query app.example.test. A +noshort +noall +comments | grep -q 'status: SERVFAIL'
 echo 100.64.1.9 > "$root/peer"
-/bin/bash "$helper" watch "${named[@]}"
+event "${named[@]}"
 expect 100.64.1.9
 [[ $(cat "$root/lookups") == $'home\nhome\nhome\naway\naway\naway' ]]
 change=("$router" "${router#*@}" beta.home.arpa beta.example.ts.net gamma.home.arpa gamma.example.ts.net)
@@ -210,24 +213,15 @@ network 02:12:34:56:78:AB
 echo 10.1.2.3 > "$root/lan"
 echo 100.64.0.3 > "$root/peer"
 
-domain=("$router" beta.home.arpa beta.example.ts.net '*.example.test')
 resolver=$root/resolver/example.test
 echo 'nameserver 10.1.2.1' > "$resolver"
-reject "${domain[@]}"
+reject "${named[@]}"
 grep -Fq 'nameserver 10.1.2.1' "$resolver"
 rm "$resolver"
-echo '10.1.2.3 sub.example.test' >> "$root/hosts"
-if run install "${domain[@]}" 2>/dev/null; then exit 1; fi
-cp "$root/original" "$root/hosts"
-touch "$root/fail"
-reject "${domain[@]}"
-[[ ! -e $resolver && ! -e $helper.pl ]]
-run install "${domain[@]}"
-grep -Fq '<string>nobody</string>' "$plist"
+run install "${named[@]}"
 grep -Fxq 'nameserver 127.0.0.1' "$resolver"
 grep -Fxq "port $testport" "$resolver"
 cmp "$root/original" "$root/hosts"
-query() { dig +time=1 +tries=1 +short @127.0.0.1 -p "$testport" "$@"; }
 [[ $(run answer '*.example.test') == 10.1.2.3 ]]
 [[ $(query "new-$$.example.test." A) == 10.1.2.3 ]]
 [[ $(query nested.deep.Example.test. A +tcp) == 10.1.2.3 ]]

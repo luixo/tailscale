@@ -72,33 +72,23 @@ struct Tests {
         precondition(signedOut.needsLogin && signedOut.loginURL == nil && signedOut.devices(matching: "").isEmpty)
         print("Route Menu service tests passed")
 
-        let job: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
-            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab", "10.1.2.3", "100.64.0.3", "one.test two.test"
-        ]]
-        let plist = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
-        func summary(_ ip: String) -> String? {
-            let hosts = ["one.test", "two.test"].map { "\(ip) \($0) # \(HomeDNS.label)" }.joined(separator: "\n")
-            return HomeDNS(plist: plist, hosts: hosts)?.summary
+        let router = "10.1.2.1@02:12:34:56:78:ab"
+        func settings(_ home: String, _ away: String, _ rule: String) throws -> HomeDNS? {
+            let job: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
+                "/bin/bash", "/helper", "watch", router, home, away, rule
+            ]]
+            let data = try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
+            return HomeDNS(plist: data)
         }
-        precondition(summary("10.1.2.3") == "Home · 10.1.2.3")
-        precondition(summary("100.64.0.3") == "Away · 100.64.0.3")
-        precondition(HomeDNS(plist: plist, hosts: "")?.summary == "DNS target unavailable")
-        let named: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
-            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab",
-            "beta.home.arpa", "beta.example.ts.net", "one.test"
-        ]]
-        let namedPlist = try PropertyListSerialization.data(fromPropertyList: named, format: .xml, options: 0)
-        func namedSummary(_ ip: String) -> String? {
-            HomeDNS(plist: namedPlist, hosts: "\(ip) one.test # \(HomeDNS.label)\n")?.summary
-        }
-        precondition(namedSummary("10.1.2.7") == "Home · 10.1.2.7")
-        precondition(namedSummary("100.64.1.8") == "Away · 100.64.1.8")
-        precondition(namedSummary("0.0.0.0") == "DNS target unavailable")
-        let dns = HomeDNS(plist: namedPlist, hosts: "")
-        precondition(dns?.suggestedHome(for: "gamma.example.ts.net") == "gamma.home.arpa")
-        let custom = HomeDNS(plist: plist, hosts: "")
+        let unsupported = try settings("10.1.2.3", "100.64.0.3", "one.test two.test")
+        precondition(unsupported == nil)
+        var custom = try settings("10.1.2.3", "100.64.0.3", "*.example.test")
+        precondition(custom?.summary == "DNS target unavailable")
+        custom?.current = "10.1.2.3"
+        precondition(custom?.summary == "Home · 10.1.2.3")
+        custom?.current = "100.64.0.3"
+        precondition(custom?.summary == "Away · 100.64.0.3")
         precondition(custom?.suggestedHome(for: "gamma.example.ts.net") == "10.1.2.3")
-        precondition(custom?.usesDomains == false && custom?.rule == "one.test two.test")
         precondition(HomeDNS.domainRule("Example.test") == "*.example.test")
         let domains = "*.example.test *.other.test *.nested.more.test"
         precondition(HomeDNS.domainRule(" *.EXAMPLE.test., other.test\n*.nested.more.test example.test ") == domains)
@@ -106,15 +96,15 @@ struct Tests {
                         "bad-.test", "*.127.0.0.1", String(repeating: "a", count: 64) + ".test"] {
             precondition(HomeDNS.domainRule(invalid) == nil)
         }
-        let wildcardJob: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
-            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab",
-            "beta.home.arpa", "beta.example.ts.net", domains
-        ]]
-        let wildcardPlist = try PropertyListSerialization.data(fromPropertyList: wildcardJob, format: .xml, options: 0)
-        let wildcard = HomeDNS(plist: wildcardPlist, hosts: "")
-        precondition(wildcard?.usesDomains == true && wildcard?.rule == domains)
-        precondition(wildcard?.names == ["*.example.test", "*.other.test", "*.nested.more.test"])
-        let router = "10.1.2.1@02:12:34:56:78:ab"
+        var dns = try settings("beta.home.arpa", "beta.example.ts.net", domains)
+        precondition(dns?.rule == domains)
+        precondition(dns?.suggestedHome(for: "gamma.example.ts.net") == "gamma.home.arpa")
+        dns?.current = "10.1.2.7"
+        precondition(dns?.summary == "Home · 10.1.2.7")
+        dns?.current = "100.64.1.8"
+        precondition(dns?.summary == "Away · 100.64.1.8")
+        dns?.current = ""
+        precondition(dns?.summary == "DNS target unavailable")
         let current = ["10.9.8.1@02:00:00:00:00:01", "10.1.2.1@02:12:34:56:78:cd"]
         precondition(HomeDNS.normalizedMAC(" 02-12-34-56-78-AB ") == "02:12:34:56:78:ab")
         precondition(HomeDNS.normalizedMAC("00:00:00:00:00:00") == nil)

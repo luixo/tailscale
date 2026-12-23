@@ -306,11 +306,10 @@ private struct DNSSettings: View {
     @State private var draftAway: String?
     @State private var draftDomains: String?
 
-    private var domains: String { draftDomains ?? model.homeDNS?.names.joined(separator: "\n") ?? "" }
-    private var rule: String? {
-        if let dns = model.homeDNS, !dns.usesDomains { return dns.rule }
-        return HomeDNS.domainRule(domains)
+    private var domains: String {
+        draftDomains ?? model.homeDNS?.rule.replacingOccurrences(of: " ", with: "\n") ?? ""
     }
+    private var rule: String? { HomeDNS.domainRule(domains) }
 
     private var identity: String { model.homeDNS?.router ?? router }
     private var routerIP: String { String(identity.prefix { $0 != "@" }) }
@@ -433,13 +432,7 @@ private struct DNSSettings: View {
             .onChange(of: identity) { _ in draftMAC = nil }
         if let dns = model.homeDNS {
             Label(dns.summary, systemImage: "network")
-            if dns.usesDomains {
-                domainEditor
-            } else {
-                Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
-                Text("These exact names are still active. Remove this rule to set up wildcard domains.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            domainEditor
             targetEditor
             Text("Home router: \(routerIP)")
             macEditor

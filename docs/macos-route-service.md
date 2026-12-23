@@ -169,19 +169,14 @@ before rebuilding.
 Route Menu maps one or more domains and all their subdomains to the same
 server's current LAN IPv4 address at home and its Tailscale IPv4 address
 elsewhere. This optional setting affects **all users of this Mac**.
-Enable it only if your network
-policy permits local DNS overrides. Other domains keep their existing DNS
-configuration, including WARP and MagicDNS.
-
-**Upgrading:** You can edit an existing wildcard rule in place. Older
-exact-name rules keep their original `/etc/hosts` entries. To switch those
-to wildcard domains, note your settings and choose **Remove Home/Away DNS**
-before setting up the domains. The Tailscale service and login stay in place.
+Enable it only if your network policy permits local DNS overrides.
+Other domains keep their existing DNS configuration, including WARP and MagicDNS.
 
 1. Connect to your home network and Tailscale. Check for conflicting entries
    in `/etc/hosts` and `/etc/resolver`. If you previously created a manual
    resolver for any listed domain, move it outside `/etc/resolver` first. Leave
-   managed settings alone.
+   managed settings alone. Route Menu checks `/etc/hosts` for conflicts
+   and never writes to it.
 2. Open **Settings → Home/Away DNS**. Check the router IP and MAC. In
    **Domains**, enter one domain per line or separate them with commas,
    for example `*.example.test, *.other.test`. The `*.` prefix is optional.
@@ -220,8 +215,7 @@ the active target:
   suffixes. Only a Tailscale-range IPv4 address is accepted.
 
 The menu shows the current result. If the lookup fails, the helper returns
-`SERVFAIL` for all configured domains and retries on its next check. Legacy
-exact-name rules temporarily map the names to `0.0.0.0` to avoid stale addresses.
+`SERVFAIL` for all configured domains and retries on its next check.
 
 Router identification is a convenience, not authentication. Keep HTTPS
 certificate checks enabled. DNS only selects an address. Your server still
@@ -270,7 +264,7 @@ If the app is gone, run the installed helper directly:
 sudo /bin/bash /Library/PrivilegedHelperTools/io.github.luixo.route-menu.home-dns remove
 ```
 
-This removes the managed resolver files or tagged entries, helper and launch
+This removes the managed resolver files, helper and launch
 job, independently of the Tailscale service. If a resolver was edited,
 review it and move it outside `/etc/resolver` before retrying removal.
 Updating the app alone leaves an installed helper unchanged. Saving edited

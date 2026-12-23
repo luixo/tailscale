@@ -183,11 +183,8 @@ struct HomeDNS {
     let router: String
     let lan: String
     let away: String
-    let names: [String]
-    private var current: String?
-
-    var usesDomains: Bool { names.first?.hasPrefix("*.") == true }
-    var rule: String { names.joined(separator: " ") }
+    let rule: String
+    var current: String?
 
     var summary: String {
         guard let current, !current.isEmpty, current != "0.0.0.0" else {
@@ -234,38 +231,22 @@ struct HomeDNS {
         return !rule.isEmpty && rule.utf8.count <= 2048 ? rule : nil
     }
 
-    init?(plist: Data, hosts: String) {
+    init?(plist: Data) {
         guard let job = try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any],
               job["Label"] as? String == Self.label, let args = job["ProgramArguments"] as? [String],
-              args.count == 7, args[2] == "watch" else { return nil }
+              args.count == 7, args[2] == "watch", Self.domainRule(args[6]) == args[6] else { return nil }
         router = args[3]
         lan = args[4]
         away = args[5]
-        let hostnames = args[6].split(separator: " ").map(String.init)
-        guard !hostnames.isEmpty else { return nil }
-        names = hostnames
-        guard !usesDomains else { return }
-        let lines = Set(hosts.components(separatedBy: "\n"))
-        let suffix = " \(hostnames[0]) # \(Self.label)"
-        if let first = lines.first(where: { $0.hasSuffix(suffix) }) {
-            let ip = String(first.dropLast(suffix.count))
-            if hostnames.allSatisfy({ lines.contains("\(ip) \($0) # \(Self.label)") }) {
-                current = ip
-            }
-        }
+        rule = args[6]
     }
 
     static func installed() async -> HomeDNS? {
         let url = URL(fileURLWithPath: "/Library/LaunchDaemons/\(label).plist")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        let hosts = (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? ""
-        guard var dns = HomeDNS(plist: data, hosts: hosts) else { return nil }
-        if dns.usesDomains {
-            // All domains use the same listener and current destination.
-            let shell = Service(executable: URL(fileURLWithPath: "/bin/bash"))
-            if let result = try? await shell.run([script(), "answer", dns.names[0]]), result.success {
-                dns.current = String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+        guard let data = try? Data(contentsOf: url), var dns = HomeDNS(plist: data) else { return nil }
+        let shell = Service(executable: URL(fileURLWithPath: "/bin/bash"))
+        if let result = try? await shell.run([script(), "answer", dns.rule]), result.success {
+            dns.current = String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return dns
     }
