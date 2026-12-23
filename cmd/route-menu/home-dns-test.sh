@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-3-Clause
 # Exercise the real installer and one network event at a time without privileges.
-set -euo pipefail
+set -eEuo pipefail
+trap 'echo "Home/Away DNS test failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 cd "$(dirname "$0")"
 root=$(mktemp -d "${TMPDIR:-/tmp}/route-dns.XXXXXX")
 testport=$(/usr/bin/perl -MIO::Socket::INET -e 'print IO::Socket::INET->new(LocalAddr=>"127.0.0.1", Listen=>1)->sockport')
@@ -60,6 +61,8 @@ launchctl() {
             echo "$!" > "$root/pid"
             previous=
             apply "${args[@]}" > "$root/updates"
+            # Rollback also starts a listener asynchronously. Wait before asserting its answers.
+            check_server
             if [[ -f $root/conflict ]]; then
                 mv "$root/conflict" "$root/resolver/late.test"
             fi
@@ -100,7 +103,11 @@ network() {
     echo "  NetworkSignature : IPv4.Router=10.1.2.1;IPv4.RouterHardwareAddress=$1" > "$root/network"
 }
 query() { dig +time=1 +tries=1 +short @127.0.0.1 -p "$testport" "$@"; }
-expect() { [[ $(query app.example.test. A) == "$1" ]]; }
+expect() {
+    local actual
+    actual=$(query app.example.test. A) || { echo "$actual" >&2; return 1; }
+    [[ $actual == "$1" ]] || { echo "Expected $1, got '$actual'" >&2; return 1; }
+}
 event() { mock_uid=1 /bin/bash "$helper" watch "$@" > "$root/updates"; }
 
 printf '# existing\n127.0.0.1\tlocalhost  # keep me\n::1 localhost\n' > "$root/original"
