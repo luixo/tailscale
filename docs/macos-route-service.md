@@ -166,31 +166,30 @@ before rebuilding.
 
 ### Home/Away DNS
 
-Route Menu maps a domain or a list of hostnames to a server's current
-LAN IPv4 address at home and its Tailscale IPv4 address elsewhere. This optional
-setting affects **all users of this Mac**. Enable it only if your network
+Route Menu maps one or more domains and all their subdomains to the same
+server's current LAN IPv4 address at home and its Tailscale IPv4 address
+elsewhere. This optional setting affects **all users of this Mac**.
+Enable it only if your network
 policy permits local DNS overrides. Other domains keep their existing DNS
 configuration, including WARP and MagicDNS.
 
-**Upgrading:** Existing rules keep their original addresses and scope.
-Edit the targets in place to switch from fixed addresses to names. To
-change the scope, note your settings and choose **Remove Home/Away DNS**
-before enabling the new rule. The Tailscale service and login stay in place.
+**Upgrading:** You can edit an existing wildcard rule in place. Older
+exact-name rules keep their original `/etc/hosts` entries. To switch those
+to wildcard domains, note your settings and choose **Remove Home/Away DNS**
+before setting up the domains. The Tailscale service and login stay in place.
 
 1. Connect to your home network and Tailscale. Check for conflicting entries
    in `/etc/hosts` and `/etc/resolver`. If you previously created a manual
-   resolver for this domain, move it outside `/etc/resolver` first. Leave
+   resolver for any listed domain, move it outside `/etc/resolver` first. Leave
    managed settings alone.
-2. Open **Settings → Home/Away DNS**. Check the router IP and MAC and
-   choose the scope:
-   - **Domain + subdomains** (default): enter `example.test` or
-     `*.example.test`. Both include `example.test` itself, `one.example.test`
-     and any future name at any depth, such as `new.app.example.test`.
-     **Public names in this domain also point to your server.** The helper
-     answers IPv4 queries locally. Other records, including AAAA, HTTPS,
-     MX and TXT, are hidden for this zone.
-   - **Exact names:** enter `one.example.test, two.example.test`. Only the
-     listed names get tagged lines in `/etc/hosts`.
+2. Open **Settings → Home/Away DNS**. Check the router IP and MAC. In
+   **Domains**, enter one domain per line or separate them with commas,
+   for example `*.example.test, *.other.test`. The `*.` prefix is optional.
+   Both `example.test` and `*.example.test` include `example.test` itself
+   and every subdomain at any depth, such as `new.app.example.test`.
+   **Public names under each domain also point to your server.** The helper
+   answers IPv4 queries locally. Other records, including AAAA, HTTPS,
+   MX and TXT, are hidden for these domains.
 3. In **Away**, type a Tailscale device name or choose it from the menu.
    For a device named `server`,
    Route Menu suggests `server.home.arpa` for **Home**. Check that your
@@ -220,15 +219,16 @@ the active target:
   peer's full `*.ts.net` name. This works independently of DNS search
   suffixes. Only a Tailscale-range IPv4 address is accepted.
 
-The menu shows the current result. If the lookup fails, the helper retries
-on its next check. Domain mode returns `SERVFAIL` and exact-name mode
-temporarily maps the names to `0.0.0.0` to avoid stale addresses.
+The menu shows the current result. If the lookup fails, the helper returns
+`SERVFAIL` for all configured domains and retries on its next check. Legacy
+exact-name rules temporarily map the names to `0.0.0.0` to avoid stale addresses.
 
 Router identification is a convenience, not authentication. Keep HTTPS
 certificate checks enabled. DNS only selects an address. Your server still
 needs a matching route and TLS certificate for each service.
 
-In domain mode, `/etc/resolver/example.test` directs only this zone to the
+Route Menu creates one file per domain, such as `/etc/resolver/example.test`.
+All files direct their queries to the same
 [bundled DNS helper](../cmd/route-menu/domain-dns.pl). It runs as `nobody`
 on `127.0.0.1:15353` (UDP and TCP), uses a five-second TTL, refuses other
 domains and never forwards queries. It uses macOS's `/usr/bin/perl` and
@@ -238,12 +238,17 @@ Check the helper directly with `dig @127.0.0.1 -p 15353 example.test A`.
 Plain `dig` skips macOS split DNS and `/etc/hosts`. Apps with their own DNS
 or cached connections may behave differently.
 
+**Change domains:** Edit **Domains** and click **Save changes**. The helper
+checks for conflicts across the list before applying changes. Removed domains
+return to normal DNS unless another entry still covers them. To remove the
+last domain, use **Remove Home/Away DNS**.
+
 **Change servers:** Open **Settings → Home/Away DNS** and edit **Away**,
 **Home** or both. A short name must match exactly one device on the
 connected tailnet. For ambiguous names, pick the device from the menu.
 Changing **Away** updates the suggested `server.home.arpa` name while
 preserving a custom Home target. Check both fields, click **Save changes**
-and approve the prompt. The helper restarts with the original DNS scope.
+and approve the prompt. All listed domains use the updated targets.
 
 **Change the router MAC:** Enabling Home/Away DNS saves the detected MAC
 unless you edit it. To change it later, open **Settings → Home/Away DNS**,
@@ -265,8 +270,8 @@ If the app is gone, run the installed helper directly:
 sudo /bin/bash /Library/PrivilegedHelperTools/io.github.luixo.route-menu.home-dns remove
 ```
 
-This removes the managed resolver file or tagged entries, helper and launch
-job, independently of the Tailscale service. If the resolver was edited,
+This removes the managed resolver files or tagged entries, helper and launch
+job, independently of the Tailscale service. If a resolver was edited,
 review it and move it outside `/etc/resolver` before retrying removal.
 Updating the app alone leaves an installed helper unchanged. Saving edited
 settings or removing and re-enabling the feature updates the helper.

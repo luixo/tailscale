@@ -186,10 +186,8 @@ struct HomeDNS {
     let names: [String]
     private var current: String?
 
-    var domain: String? {
-        guard names.count == 1, names[0].hasPrefix("*.") else { return nil }
-        return String(names[0].dropFirst(2))
-    }
+    var usesDomains: Bool { names.first?.hasPrefix("*.") == true }
+    var rule: String { names.joined(separator: " ") }
 
     var summary: String {
         guard let current, !current.isEmpty, current != "0.0.0.0" else {
@@ -220,18 +218,20 @@ struct HomeDNS {
         lan == Self.homeName(for: away) ? Self.homeName(for: target) : lan
     }
 
-    static func rule(_ input: String, wholeDomain: Bool) -> String? {
-        let parts = input.lowercased().split { $0.isWhitespace || $0 == "," }
-        guard !parts.isEmpty else { return nil }
-        if !wholeDomain {
-            return input.contains("*") ? nil : parts.joined(separator: " ")
+    static func domainRule(_ input: String) -> String? {
+        var domains = [String]()
+        let label = #"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"#
+        for part in input.split(whereSeparator: { $0.isWhitespace || $0 == "," }) {
+            var zone = normalizedName(String(part))
+            if zone.hasPrefix("*.") { zone.removeFirst(2) }
+            guard zone.utf8.count <= 253,
+                  zone.range(of: "^(?![0-9.]+$)(?:\(label)\\.)+\(label)$", options: .regularExpression) != nil
+            else { return nil }
+            let pattern = "*." + zone
+            if !domains.contains(pattern) { domains.append(pattern) }
         }
-        guard parts.count == 1 else { return nil }
-        var zone = String(parts[0])
-        if zone.hasPrefix("*.") { zone.removeFirst(2) }
-        if zone.hasSuffix(".") { zone.removeLast() }
-        guard zone.contains("."), !zone.contains("*"), !zone.hasPrefix(".") else { return nil }
-        return "*." + zone
+        let rule = domains.joined(separator: " ")
+        return !rule.isEmpty && rule.utf8.count <= 2048 ? rule : nil
     }
 
     init?(plist: Data, hosts: String) {
@@ -244,7 +244,7 @@ struct HomeDNS {
         let hostnames = args[6].split(separator: " ").map(String.init)
         guard !hostnames.isEmpty else { return nil }
         names = hostnames
-        guard domain == nil else { return }
+        guard !usesDomains else { return }
         let lines = Set(hosts.components(separatedBy: "\n"))
         let suffix = " \(hostnames[0]) # \(Self.label)"
         if let first = lines.first(where: { $0.hasSuffix(suffix) }) {
@@ -260,7 +260,8 @@ struct HomeDNS {
         guard let data = try? Data(contentsOf: url) else { return nil }
         let hosts = (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? ""
         guard var dns = HomeDNS(plist: data, hosts: hosts) else { return nil }
-        if dns.domain != nil {
+        if dns.usesDomains {
+            // All domains use the same listener and current destination.
             let shell = Service(executable: URL(fileURLWithPath: "/bin/bash"))
             if let result = try? await shell.run([script(), "answer", dns.names[0]]), result.success {
                 dns.current = String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -98,7 +98,7 @@ struct Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if showDNS {
-                DNSSettings(model: model).id(model.homeDNS.map { [$0.router, $0.lan, $0.away] })
+                DNSSettings(model: model).id(model.homeDNS.map { [$0.router, $0.lan, $0.away, $0.rule] })
             } else {
                 overview
                 if let dns = model.homeDNS {
@@ -304,10 +304,13 @@ private struct DNSSettings: View {
     @State private var draftMAC: String?
     @State private var draftHome: String?
     @State private var draftAway: String?
-    @State private var hosts = ""
-    @State private var wholeDomain = true
+    @State private var draftDomains: String?
 
-    private var rule: String? { HomeDNS.rule(hosts, wholeDomain: wholeDomain) }
+    private var domains: String { draftDomains ?? model.homeDNS?.names.joined(separator: "\n") ?? "" }
+    private var rule: String? {
+        if let dns = model.homeDNS, !dns.usesDomains { return dns.rule }
+        return HomeDNS.domainRule(domains)
+    }
 
     private var identity: String { model.homeDNS?.router ?? router }
     private var routerIP: String { String(identity.prefix { $0 != "@" }) }
@@ -335,11 +338,28 @@ private struct DNSSettings: View {
     private var home: String { HomeDNS.normalizedName(homeText) }
 
     private var canSave: Bool {
-        guard model.busy == nil, let mac, let away, !home.isEmpty else { return false }
+        guard model.busy == nil, let mac, let away, let rule, !home.isEmpty else { return false }
         if let dns = model.homeDNS {
-            return mac != savedMAC || home != dns.lan || away != dns.away
+            return mac != savedMAC || home != dns.lan || away != dns.away || rule != dns.rule
         }
-        return !router.isEmpty && rule != nil
+        return !router.isEmpty
+    }
+
+    @ViewBuilder private var domainEditor: some View {
+        Text("Domains")
+        TextField("*.example.test, *.other.test", text: Binding(
+            get: { domains }, set: { draftDomains = $0 }
+        ), axis: .vertical)
+            .lineLimit(2...4)
+            .accessibilityLabel("Domains")
+            .disabled(model.busy != nil)
+        if !domains.isEmpty && rule == nil {
+            Text("Enter valid domains such as example.test or *.example.test, separated by commas or new lines.")
+                .font(.caption).foregroundStyle(.red)
+        } else {
+            Text("Separate domains with commas or new lines. Each domain and all its subdomains, including public names, point to this server. The *. prefix is optional.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private var targetEditor: some View {
@@ -413,10 +433,12 @@ private struct DNSSettings: View {
             .onChange(of: identity) { _ in draftMAC = nil }
         if let dns = model.homeDNS {
             Label(dns.summary, systemImage: "network")
-            if let domain = dns.domain {
-                Text("\(domain) and all subdomains").textSelection(.enabled)
+            if dns.usesDomains {
+                domainEditor
             } else {
                 Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
+                Text("These exact names are still active. Remove this rule to set up wildcard domains.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             targetEditor
             Text("Home router: \(routerIP)")
@@ -424,8 +446,8 @@ private struct DNSSettings: View {
             Text("Use Read current MAC only on your home network.")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Save changes…") {
-                guard let mac, let away else { return }
-                let args = ["update", dns.router, mac, dns.lan, dns.away, home, away]
+                guard let mac, let away, let rule else { return }
+                let args = ["update", dns.router, mac, dns.lan, dns.away, home, away, dns.rule, rule]
                 model.perform("Saving DNS settings…") { try await HomeDNS.configure(args) }
             }.disabled(!canSave)
             Button("Remove Home/Away DNS…", role: .destructive) {
@@ -443,22 +465,9 @@ private struct DNSSettings: View {
                 }.disabled(model.busy != nil)
                 macEditor
             }
-            Picker("DNS scope", selection: $wholeDomain) {
-                Text("Domain + subdomains").tag(true)
-                Text("Exact names").tag(false)
-            }.pickerStyle(.segmented).labelsHidden()
-            if wholeDomain {
-                TextField("Domain, e.g. example.test", text: $hosts)
-                Text("All names in this domain, including public ones, will point to this server.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
-                    .lineLimit(2...4)
-            }
+            domainEditor
             targetEditor
-            Text(wholeDomain
-                ? "Administrator approval installs a local DNS helper for this domain for all users. It runs even after you quit."
-                : "Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit.")
+            Text("Administrator approval installs a local DNS helper for all users. It runs even after you quit.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Enable Home/Away DNS…") {
                 guard let mac, let rule, let away else { return }

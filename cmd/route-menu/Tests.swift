@@ -98,11 +98,22 @@ struct Tests {
         precondition(dns?.suggestedHome(for: "gamma.example.ts.net") == "gamma.home.arpa")
         let custom = HomeDNS(plist: plist, hosts: "")
         precondition(custom?.suggestedHome(for: "gamma.example.ts.net") == "10.1.2.3")
-        precondition(HomeDNS.rule("Example.test", wholeDomain: true) == "*.example.test")
-        precondition(HomeDNS.rule("*.EXAMPLE.test.", wholeDomain: true) == "*.example.test")
-        precondition(HomeDNS.rule("a.test b.test", wholeDomain: true) == nil)
-        precondition(HomeDNS.rule("*.example.test", wholeDomain: false) == nil)
-        precondition(HomeDNS.rule("A.test, b.test", wholeDomain: false) == "a.test b.test")
+        precondition(custom?.usesDomains == false && custom?.rule == "one.test two.test")
+        precondition(HomeDNS.domainRule("Example.test") == "*.example.test")
+        let domains = "*.example.test *.other.test *.nested.more.test"
+        precondition(HomeDNS.domainRule(" *.EXAMPLE.test., other.test\n*.nested.more.test example.test ") == domains)
+        for invalid in ["", ", ", "*", "*.test", "example.*.test", "foo..test", "one.test, https://example.test",
+                        "bad-.test", "*.127.0.0.1", String(repeating: "a", count: 64) + ".test"] {
+            precondition(HomeDNS.domainRule(invalid) == nil)
+        }
+        let wildcardJob: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
+            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab",
+            "beta.home.arpa", "beta.example.ts.net", domains
+        ]]
+        let wildcardPlist = try PropertyListSerialization.data(fromPropertyList: wildcardJob, format: .xml, options: 0)
+        let wildcard = HomeDNS(plist: wildcardPlist, hosts: "")
+        precondition(wildcard?.usesDomains == true && wildcard?.rule == domains)
+        precondition(wildcard?.names == ["*.example.test", "*.other.test", "*.nested.more.test"])
         let router = "10.1.2.1@02:12:34:56:78:ab"
         let current = ["10.9.8.1@02:00:00:00:00:01", "10.1.2.1@02:12:34:56:78:cd"]
         precondition(HomeDNS.normalizedMAC(" 02-12-34-56-78-AB ") == "02:12:34:56:78:ab")

@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 # SPDX-License-Identifier: BSD-3-Clause
-# Loopback-only, non-recursive DNS for one zone. The network watcher feeds
+# Loopback-only, non-recursive DNS for the configured zones. The network watcher feeds
 # an IPv4 address or "-" if lookup failed; EOF restarts the whole launch job.
 use strict;
 use warnings;
@@ -8,7 +8,8 @@ use IO::Select;
 use IO::Socket::INET;
 use Socket qw(AF_INET inet_pton);
 
-my ($zone, $port) = @ARGV;
+my ($zones, $port) = @ARGV;
+my @zones = split / /, $zones;
 my %bind = (LocalAddr => '127.0.0.1', LocalPort => $port);
 my $udp = IO::Socket::INET->new(%bind, Proto => 'udp') or die "UDP bind: $!";
 my $tcp = IO::Socket::INET->new(%bind, Proto => 'tcp', Listen => 16, ReuseAddr => 1)
@@ -39,7 +40,7 @@ sub reply {
     my ($type, $class) = unpack('nn', substr($packet, $pos, 4));
     my $question = substr($packet, 12, $pos + 4 - 12);
     my $name = join('.', @labels);
-    my $inside = $class == 1 && ($name eq $zone || $name =~ /\.\Q$zone\E\z/);
+    my $inside = $class == 1 && grep { $name eq $_ || $name =~ /\.\Q$_\E\z/ } @zones;
     my $status = 0x8000 | ($flags & 0x0100) | (!$inside ? 5 : defined($address) ? 0x0400 : 2);
     # Return NOERROR with no data for AAAA, HTTPS, etc. Never forward queries.
     my $answer = $inside && defined($address) && ($type == 1 || $type == 255)

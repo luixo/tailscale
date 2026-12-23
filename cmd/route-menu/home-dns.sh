@@ -11,7 +11,7 @@ helper=/Library/PrivilegedHelperTools/$label
 hosts=/etc/hosts
 resolvers=/etc/resolver
 port=15353
-zone=
+zones=
 
 die() { echo "$*" >&2; exit 1; }
 
@@ -45,15 +45,20 @@ valid_name() {
 }
 
 validate_names() {
-    local names='^[a-z0-9.-]+( [a-z0-9.-]+)*$' name
-    zone=
-    if [[ $1 == \*.* ]]; then
-        zone=${1#*.}
-        [[ $zone != *" "* ]] || die "Enter a single domain."
-        set -- "$zone"
-    fi
-    [[ $1 =~ $names && ${#1} -le 2048 ]] || die "Enter a domain or space-separated hostnames."
-    for name in $1; do
+    local names='^[a-z0-9.*-]+( [a-z0-9.*-]+)*$' name
+    local -a entries
+    zones=
+    [[ $1 =~ $names && ${#1} -le 2048 ]] || die "Invalid DNS list."
+    # Keep wildcard rules quoted until each prefix has been removed. Older
+    # exact-name jobs contain no prefixes and must keep their /etc/hosts scope.
+    read -r -a entries <<< "$1"
+    for name in "${entries[@]}"; do
+        if [[ $1 == \*.* ]]; then
+            [[ $name == \*.* ]] || die "Expected wildcard domains only."
+            name=${name#*.}
+            [[ " $zones " != *" $name "* ]] || die "Duplicate domain."
+            zones="${zones:+$zones }$name"
+        fi
         valid_name "$name" || die "Use full DNS names without schemes or paths."
     done
 }
@@ -128,7 +133,7 @@ apply() {
         address=$(target_ip "$3" away 100.100.100.100) || address=-
     fi
     if [[ $address != "$previous" ]]; then
-        if [[ -n $zone ]]; then
+        if [[ -n $zones ]]; then
             printf '%s\n' "$address"
         elif [[ $address == - ]]; then
             # Do not leave a stale mapping or fall through to public DNS.
@@ -153,7 +158,7 @@ resolver_file() {
 }
 
 answer() {
-    dig +time=1 +tries=1 +short @127.0.0.1 -p "$port" -t A -q "$zone."
+    dig +time=1 +tries=1 +short @127.0.0.1 -p "$port" -t A -q "${zones%% *}."
 }
 
 check_server() {
@@ -165,21 +170,66 @@ check_server() {
     die "Local DNS could not resolve the active target. Check the home router or MagicDNS."
 }
 
-check_zone() {
-    local file
-    [[ -x /usr/bin/perl && -x /usr/bin/dig ]] || die "Domain mode requires macOS system Perl and dig."
+check_managed_file() {
+    local file=$1
+    [[ -e $file || -L $file ]] || return 0
+    if [[ -L $file || ! -f $file ]] || ! resolver_file | cmp -s - "$file"; then
+        die "Resolver changed. Check $file before continuing."
+    fi
+}
+
+# Verify the entire change before stopping the watcher or touching any files.
+check_resolvers() {
+    local old=$1 new=$2 file zone
     [[ ! -L $resolvers ]] || die "Unexpected resolver directory symlink."
-    for file in "$resolvers/$zone" "$resolvers/"*."$zone"; do
-        [[ ! -e $file && ! -L $file ]] || die "Existing DNS override: $file. Move it outside /etc/resolver first."
+    for zone in $old; do
+        check_managed_file "$resolvers/$zone"
     done
-    awk -v zone="$zone" '{
-        sub(/#.*/, "")
-        for (i = 2; i <= NF; i++) {
-            name = tolower($i)
-            sub(/\.$/, "", name)
-            if (name == zone || substr(name, length(name) - length(zone)) == "." zone) exit 1
-        }
-    }' "$hosts" || die "Check /etc/hosts for conflicting entries for $zone."
+    for zone in $new; do
+        for file in "$resolvers/$zone" "$resolvers/"*."$zone"; do
+            [[ ! -e $file && ! -L $file ]] || [[ " $old " == *" ${file##*/} "* ]] ||
+                die "Existing DNS override: $file. Move it outside /etc/resolver first."
+        done
+        awk -v zone="$zone" '{
+            sub(/#.*/, "")
+            for (i = 2; i <= NF; i++) {
+                name = tolower($i)
+                sub(/\.$/, "", name)
+                if (name == zone || substr(name, length(name) - length(zone)) == "." zone) exit 1
+            }
+        }' "$hosts" || die "Check /etc/hosts for conflicting entries for $zone."
+    done
+}
+
+# Undo only the files this operation changed if a later write or removal fails.
+sync_resolvers() (
+    old=$1 new=$2 added='' removed=''
+    # Starting and checking the new listener can take several seconds.
+    [[ ! -L $resolvers ]] || die "Unexpected resolver directory symlink."
+    trap '
+        for zone in $added; do rm -f "$resolvers/$zone"; done
+        for zone in $removed; do (set -C; resolver_file > "$resolvers/$zone"); done
+    ' EXIT
+    if [[ -n $new ]]; then mkdir -p "$resolvers"; fi
+    for zone in $new; do
+        if [[ " $old " == *" $zone "* && -f $resolvers/$zone ]]; then
+            check_managed_file "$resolvers/$zone"
+            continue
+        fi
+        (set -C; resolver_file > "$resolvers/$zone")
+        added="$added $zone"
+    done
+    for zone in $old; do
+        if [[ " $new " == *" $zone "* || ! -e $resolvers/$zone ]]; then continue; fi
+        check_managed_file "$resolvers/$zone"
+        rm "$resolvers/$zone"
+        removed="$removed $zone"
+    done
+    trap - EXIT
+)
+
+check_listener() {
+    [[ -x /usr/bin/perl && -x /usr/bin/dig ]] || die "Domain mode requires macOS system Perl and dig."
     /usr/bin/perl -MIO::Socket::INET -e '
         my %bind = (LocalAddr => "127.0.0.1", LocalPort => shift);
         my $udp = IO::Socket::INET->new(%bind, Proto => "udp") or exit 1;
@@ -191,10 +241,10 @@ loaded() { launchctl print "system/$label" >/dev/null 2>&1; }
 
 install_helpers() {
     install -o root -g wheel -m 755 "$0" "$helper"
-    if [[ -n $zone ]]; then install -o root -g wheel -m 644 "$(dirname "$0")/domain-dns.pl" "$helper.pl"; fi
+    if [[ -n $zones ]]; then install -o root -g wheel -m 644 "$(dirname "$0")/domain-dns.pl" "$helper.pl"; fi
 }
 
-# Keep the scope fixed and reject a stale editor before stopping the watcher.
+# Reject a stale editor before stopping the watcher.
 update_settings() (
     [[ -f $plist && ! -L $plist && -f $helper && ! -L $helper ]] || die "Home/Away DNS is not installed."
     old=$(plutil -extract ProgramArguments.3 raw -o - "$plist")
@@ -203,44 +253,56 @@ update_settings() (
     lan=$(plutil -extract ProgramArguments.4 raw -o - "$plist")
     away=$(plutil -extract ProgramArguments.5 raw -o - "$plist")
     names=$(plutil -extract ProgramArguments.6 raw -o - "$plist")
-    if [[ $# == 6 && ( $lan != "$3" || $away != "$4" ) ]]; then
+    if [[ $# -ge 6 && ( $lan != "$3" || $away != "$4" ) ]]; then
         die "DNS targets changed. Reopen Home/Away DNS."
     fi
+    [[ $names == "${7-$names}" ]] || die "Domains changed. Reopen Home/Away DNS."
+    validate_names "$names"
+    old_zones=$zones
     new_lan=${5-$lan}
     new_away=${6-$away}
-    validate "$new" "$new_lan" "$new_away" "$names"
-    if [[ -n $zone && ( ! -f $helper.pl || -L $helper.pl ) ]]; then die "Check the installed DNS listener."; fi
-    [[ $old != "$new" || $lan != "$new_lan" || $away != "$new_away" ]] || return 0
+    new_names=${8-$names}
+    validate "$new" "$new_lan" "$new_away" "$new_names"
+    if [[ $names != "$new_names" ]]; then
+        [[ -n $old_zones && -n $zones ]] || die "Only wildcard domain lists can be edited."
+        check_resolvers "$old_zones" "$zones"
+    fi
+    if [[ -n $zones && ( ! -f $helper.pl || -L $helper.pl ) ]]; then die "Check the installed DNS listener."; fi
+    [[ $old != "$new" || $lan != "$new_lan" || $away != "$new_away" || $names != "$new_names" ]] || return 0
 
     backup=$(mktemp -d "${helper}.backup.XXXXXX")
     trap 'rm -rf "$backup"' EXIT
     cp -p "$plist" "$backup/job"
     cp -p "$helper" "$backup/watch"
-    if [[ -n $zone ]]; then cp -p "$helper.pl" "$backup/server"; fi
+    if [[ -n $zones ]]; then cp -p "$helper.pl" "$backup/server"; fi
     cp -p "$plist" "$backup/new.plist"
     plutil -replace ProgramArguments.3 -string "$new" "$backup/new.plist"
     plutil -replace ProgramArguments.4 -string "$new_lan" "$backup/new.plist"
     plutil -replace ProgramArguments.5 -string "$new_away" "$backup/new.plist"
+    plutil -replace ProgramArguments.6 -string "$new_names" "$backup/new.plist"
     if loaded; then launchctl bootout "system/$label"; fi
     trap '
         if loaded; then launchctl bootout "system/$label"; fi
         mv -f "$backup/job" "$plist"
         mv -f "$backup/watch" "$helper"
-        if [[ -n $zone ]]; then mv -f "$backup/server" "$helper.pl"; fi
+        if [[ -n $zones ]]; then mv -f "$backup/server" "$helper.pl"; fi
         rm -rf "$backup"
         launchctl bootstrap system "$plist" || echo "Could not restart Home/Away DNS." >&2
         previous=
-        if [[ -z $zone ]]; then apply "$old" "$lan" "$away" "$names"; fi
+        if [[ -z $zones ]]; then apply "$old" "$lan" "$away" "$names"; fi
     ' EXIT
     # Older installed watchers only understand numeric addresses.
     if [[ ! $0 -ef $helper ]]; then install_helpers; fi
     mv -f "$backup/new.plist" "$plist"
-    if [[ -z $zone ]]; then
+    if [[ -z $zones ]]; then
         apply "$new" "$new_lan" "$new_away" "$names"
         [[ $previous != - ]] || die "Could not resolve the active DNS target."
     fi
     launchctl bootstrap system "$plist"
-    if [[ -n $zone ]]; then check_server; fi
+    if [[ -n $zones ]]; then
+        check_server
+        if [[ $names != "$new_names" ]]; then sync_resolvers "$old_zones" "$zones"; fi
+    fi
     trap - EXIT
     rm -rf "$backup"
 )
@@ -249,16 +311,16 @@ update_settings() (
 if [[ ${1:-} == routers ]]; then routers; exit; fi
 if [[ ${1:-} == answer && $# == 2 ]]; then
     validate_names "$2"
-    [[ -n $zone ]] || die "Expected a domain."
+    [[ -n $zones ]] || die "Expected a domain."
     answer
     exit
 fi
 if [[ ${1:-} == watch && $# == 5 ]]; then
     shift
     validate "$@"
-    if [[ -n $zone ]]; then
+    if [[ -n $zones ]]; then
         [[ $(id -u) != 0 ]] || die "The DNS listener must run unprivileged."
-        exec /usr/bin/perl "$helper.pl" "$zone" "$port" < <(watch_network "$@")
+        exec /usr/bin/perl "$helper.pl" "$zones" "$port" < <(watch_network "$@")
     fi
     [[ $(id -u) == 0 ]] || die "Host overrides require administrator privileges."
     watch_network "$@"
@@ -268,15 +330,12 @@ case "${1:-}" in
     remove)
         [[ -f $plist && ! -L $plist ]] || die "Home/Away DNS is not installed."
         validate_names "$(plutil -extract ProgramArguments.6 raw -o - "$plist")"
-        if [[ -n $zone && ( -e $resolvers/$zone || -L $resolvers/$zone ) ]]; then
-            if [[ -L $resolvers || -L $resolvers/$zone || ! -f $resolvers/$zone ]] ||
-                ! resolver_file | cmp -s - "$resolvers/$zone"; then
-                die "Resolver changed. Check $resolvers/$zone before removing."
-            fi
-            rm "$resolvers/$zone"
+        if [[ -n $zones ]]; then
+            check_resolvers "$zones" ""
+            sync_resolvers "$zones" ""
         fi
         if loaded; then launchctl bootout "system/$label"; fi
-        if [[ -n $zone ]]; then rm -f "$helper.pl"; else rewrite "" ""; fi
+        if [[ -n $zones ]]; then rm -f "$helper.pl"; else rewrite "" ""; fi
         rm -f "$plist" "$helper"
         exit ;;
     set-mac)
@@ -284,8 +343,9 @@ case "${1:-}" in
         update_settings "$2" "$3"
         exit ;;
     update)
-        [[ $# == 7 ]] || die "Expected router, MAC, saved targets and new targets."
-        update_settings "$2" "$3" "$4" "$5" "$6" "$7"
+        [[ $# == 7 || $# == 9 ]] || die "Expected router, MAC, saved and new targets, and optional saved and new domains."
+        shift
+        update_settings "$@"
         exit ;;
     install) [[ $# == 5 || $# == 6 ]] || die "Expected router, LAN IP, Tailscale IP, hostnames and optional MAC." ;;
     *) die "Expected routers, install, update, set-mac, watch or remove." ;;
@@ -302,8 +362,9 @@ if [[ $# == 5 ]]; then
     validate "$@"
 fi
 user=
-if [[ -n $zone ]]; then
-    check_zone
+if [[ -n $zones ]]; then
+    check_resolvers "" "$zones"
+    check_listener
     user='<key>UserName</key><string>nobody</string>'
 fi
 mkdir -p "${helper%/*}"
@@ -329,12 +390,11 @@ EOF
 chown root:wheel "$plist"
 chmod 644 "$plist"
 plutil -lint "$plist"
-if [[ -n $zone ]]; then
+if [[ -n $zones ]]; then
     launchctl bootstrap system "$plist"
     trap 'launchctl bootout "system/$label"; rm -f "$plist" "$helper" "$helper.pl"' EXIT
     check_server
-    mkdir -p "$resolvers"
-    (set -C; resolver_file > "$resolvers/$zone")
+    sync_resolvers "" "$zones"
 else
     apply "$@"
     trap 'rewrite "" ""; rm -f "$plist" "$helper"' EXIT
