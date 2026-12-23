@@ -19,3 +19,22 @@ jobs:
       - run: |
           xcrun swiftc -parse-as-library cmd/route-menu/{Service,Tests}.swift -o dist/menu-tests
           dist/menu-tests
+      - name: Package and verify the universal app
+        run: |
+          app="dist/Route Menu.app"
+          exe="Contents/MacOS/RouteMenu"
+          lipo -create "$app/$exe" dist/RouteMenu-arm64 -output dist/RouteMenu
+          mv dist/RouteMenu "$app/$exe"
+          codesign --force --sign - "$app"
+          ditto -c -k --keepParent "$app" "$app.zip"
+          ditto -x -k "$app.zip" dist/verify
+          check="dist/verify/Route Menu.app"
+          test -x "$check/$exe"
+          lipo "$check/$exe" -verify_arch x86_64 arm64
+          codesign --verify --strict --all-architectures "$check"
+      - name: Upload Route Menu.app.zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/Route Menu.app.zip
+          archive: false
+          if-no-files-found: error

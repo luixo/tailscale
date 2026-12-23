@@ -115,19 +115,37 @@ sudo /Library/TailscaleRoute/service uninstall
 (cd bin && sudo /bin/sh ../scripts/macos-route-service.sh install --menu)
 ```
 
-### Build and open
+### Download or build Route Menu
 
-From the repository root (`cd ..` if you're in `bin`), run as your login
-user. Install the Xcode Command Line Tools with `xcode-select --install`
-if needed.
+First check access as your login user, without `sudo`:
 
 ```sh
 /Library/TailscaleRoute/ts status --json >/dev/null
+```
+
+**Download:** Sign in to GitHub, open the latest successful
+[Route Menu run](https://github.com/luixo/tailscale/actions?query=workflow%3A%22Route+Menu%22+branch%3Amacos%2Froute-service+is%3Asuccess)
+and download `Route Menu.app.zip` under **Artifacts**. Unzip it, move
+`Route Menu.app` to `~/Applications` and open it. The same app runs on
+Intel and Apple Silicon. The ZIP contains only the GUI; install the service
+with `--menu` separately.
+
+Pushes to `macos/route-service` that change the app, service installer or
+workflow trigger a build automatically. GitHub retains the ZIP for 90 days.
+
+**Build locally:** The download is ad hoc signed and isn't notarized.
+If macOS blocks it, build from source on your Mac. Install the Xcode Command
+Line Tools with `xcode-select --install` if needed. From the repository root
+(`cd ..` if you're in `bin`), run:
+
+```sh
 ./cmd/route-menu/build.sh install
 ```
 
-The first command checks access without `sudo`. The second builds and
-opens `~/Applications/Route Menu.app` with a local ad hoc signature.
+This builds and opens `~/Applications/Route Menu.app`.
+
+### Use Route Menu
+
 Click the network icon (dashed circle when disconnected). You can connect,
 disconnect, copy IP addresses, search devices and ping them. A result
 showing `DERP` is relayed. Settings lets you switch saved accounts,
