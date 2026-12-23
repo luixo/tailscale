@@ -317,7 +317,7 @@ private struct DNSSettings: View {
     private var canInstall: Bool {
         guard model.busy == nil, !router.isEmpty, mac != nil, rule != nil, !lan.isEmpty,
               let status = model.status, status.connected else { return false }
-        return status.Peer?.values.contains(where: { $0.address == away }) == true
+        return status.Peer?.values.contains(where: { $0.dnsTarget == away }) == true
     }
 
     @ViewBuilder private var macEditor: some View {
@@ -397,22 +397,30 @@ private struct DNSSettings: View {
                 TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
                     .lineLimit(2...4)
             }
-            TextField("Home server’s LAN IPv4 address", text: $lan)
             Picker("Away", selection: $away) {
                 Text("Choose a Tailscale device").tag("")
                 ForEach(model.status?.devices(matching: "") ?? [], id: \.key) { row in
-                    if let ip = row.value.address, ip.contains(".") {
-                        Text("\(row.value.name) · \(ip)").tag(ip)
+                    if let target = row.value.dnsTarget {
+                        Text("\(row.value.name) · \(row.value.address ?? target)").tag(target)
                     }
                 }
             }
+            .onChange(of: away) { [away] selected in
+                if lan.isEmpty || lan == HomeDNS.homeName(for: away) {
+                    lan = HomeDNS.homeName(for: selected)
+                }
+            }
+            TextField("Home: server.home.arpa or LAN IPv4", text: $lan)
+                .accessibilityLabel("Home hostname or private IPv4 address")
             Text(wholeDomain
                 ? "Administrator approval installs a local DNS helper for this domain for all users. It runs even after you quit."
                 : "Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Enable Home/Away DNS…") {
                 guard let mac, let rule else { return }
-                var args = ["install", router, lan.trimmingCharacters(in: .whitespaces), away, rule]
+                var home = lan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if home.hasSuffix(".") { home.removeLast() }
+                var args = ["install", router, home, away, rule]
                 if mac != savedMAC { args.append(mac) }
                 model.perform("Setting up DNS…") { try await HomeDNS.configure(args) }
             }

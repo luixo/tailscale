@@ -12,6 +12,15 @@ struct Device: Decodable {
         TailscaleIPs?.first(where: { $0.contains(".") }) ?? TailscaleIPs?.first
     }
 
+    // Quad100 needs the peer's fully qualified name, even when the system
+    // resolver can expand a short name using the current tailnet search suffix.
+    var dnsTarget: String? {
+        guard let address, address.contains(".") else { return nil }
+        var fqdn = DNSName?.lowercased() ?? ""
+        if fqdn.hasSuffix(".") { fqdn.removeLast() }
+        return fqdn.hasSuffix(".ts.net") ? fqdn : address
+    }
+
     var name: String {
         if let label = DNSName?.split(separator: ".").first { return String(label) }
         if let host = HostName, !host.isEmpty { return host }
@@ -172,9 +181,22 @@ struct HomeDNS {
     }
 
     var summary: String {
-        if current == lan { return "Home · \(lan)" }
-        if current == away { return "Away · \(away)" }
-        return domain == nil ? "Check /etc/hosts" : "Check local DNS helper"
+        guard let current, !current.isEmpty, current != "0.0.0.0" else {
+            return "DNS target unavailable"
+        }
+        // The helper accepts only RFC 1918 addresses at home and CGNAT away.
+        if current == lan || (lan.hasSuffix(".home.arpa") && !current.hasPrefix("100.")) {
+            return "Home · \(current)"
+        }
+        if current == away || (away.hasSuffix(".ts.net") && current.hasPrefix("100.")) {
+            return "Away · \(current)"
+        }
+        return "Check DNS settings"
+    }
+
+    static func homeName(for target: String) -> String {
+        guard target.hasSuffix(".ts.net"), let label = target.split(separator: ".").first else { return "" }
+        return "\(label).home.arpa"
     }
 
     static func rule(_ input: String, wholeDomain: Bool) -> String? {
@@ -203,8 +225,12 @@ struct HomeDNS {
         names = hostnames
         guard domain == nil else { return }
         let lines = Set(hosts.components(separatedBy: "\n"))
-        current = [lan, away].first { ip in
-            hostnames.allSatisfy { lines.contains("\(ip) \($0) # \(Self.label)") }
+        let suffix = " \(hostnames[0]) # \(Self.label)"
+        if let first = lines.first(where: { $0.hasSuffix(suffix) }) {
+            let ip = String(first.dropLast(suffix.count))
+            if hostnames.allSatisfy({ lines.contains("\(ip) \($0) # \(Self.label)") }) {
+                current = ip
+            }
         }
     }
 

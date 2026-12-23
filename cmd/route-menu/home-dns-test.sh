@@ -16,6 +16,14 @@ uname() { echo Darwin; }
 id() { echo 0; }
 scutil() { cat "$root/network"; }
 notifyutil() { :; }
+dig() {
+    case "$*" in
+        *"@127.0.0.1 "*) command dig "$@" ;;
+        *"@10.1.2.1 -t A -q beta.home.arpa.") echo home >> "$root/lookups"; cat "$root/lan" ;;
+        *"@100.100.100.100 -t A -q beta.example.ts.net.") echo away >> "$root/lookups"; cat "$root/peer" ;;
+        *) echo "Unexpected DNS query: $*" >&2; return 1 ;;
+    esac
+}
 chown() { :; }
 install() { cp "$7" "$8"; }
 plutil() {
@@ -94,6 +102,8 @@ network 02:12:34:56:78:AB
 [[ $(run routers) == "$router" ]]
 reject "$router" 10.1.2.999 100.64.0.3 "$names"
 reject "$router" 10.1.2.3 100.128.0.3 "$names"
+reject "$router" 'beta.home.arpa</string>' beta.example.ts.net "$names"
+reject "$router" beta.home.arpa beta.example.test "$names"
 reject "$router" 10.1.2.3 100.64.0.3 'name.test</string>'
 reject "$router" 10.1.2.3 100.64.0.3 $'one.test\n127.0.0.1 other.test'
 reject "$router" 10.1.2.3 100.64.0.3 '*.example.test other.test'
@@ -146,7 +156,33 @@ run remove
 cmp "$root/original" "$root/hosts"
 [[ ! -e $helper && ! -e $plist && ! -e $root/loaded ]]
 
-domain=("$router" 10.1.2.3 100.64.0.3 '*.example.test')
+named=("$router" beta.home.arpa beta.example.ts.net "$names")
+echo 10.1.2.7 > "$root/lan"
+echo 100.64.1.8 > "$root/peer"
+run install "${named[@]}"
+expect 10.1.2.7
+echo 10.1.2.9 > "$root/lan"
+/bin/bash "$helper" watch "${named[@]}"
+expect 10.1.2.9
+echo 203.0.113.1 > "$root/lan"
+/bin/bash "$helper" watch "${named[@]}"
+expect 0.0.0.0
+network 02:12:34:56:78:CD
+/bin/bash "$helper" watch "${named[@]}"
+expect 100.64.1.8
+echo 10.1.2.7 > "$root/peer"
+/bin/bash "$helper" watch "${named[@]}"
+expect 0.0.0.0
+echo 100.64.1.9 > "$root/peer"
+/bin/bash "$helper" watch "${named[@]}"
+expect 100.64.1.9
+[[ $(cat "$root/lookups") == $'home\nhome\nhome\naway\naway\naway' ]]
+run remove
+network 02:12:34:56:78:AB
+echo 10.1.2.3 > "$root/lan"
+echo 100.64.0.3 > "$root/peer"
+
+domain=("$router" beta.home.arpa beta.example.ts.net '*.example.test')
 resolver=$root/resolver/example.test
 echo 'nameserver 10.1.2.1' > "$resolver"
 reject "${domain[@]}"
@@ -171,6 +207,8 @@ query() { dig +time=1 +tries=1 +short @127.0.0.1 -p "$testport" "$@"; }
 [[ -z $(query example.test. TXT) ]]
 query notexample.test. A +noshort +noall +comments | grep -q 'status: REFUSED'
 query example.test.invalid. A +noshort +noall +comments | grep -q 'status: REFUSED'
+echo '-' > "$root/updates"
+query new.example.test. A +noshort +noall +comments | grep -q 'status: SERVFAIL'
 echo '100.64.0.3' > "$root/updates"
 [[ $(query next.example.test. A) == 100.64.0.3 ]]
 run set-mac "$router" "$other"

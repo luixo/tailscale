@@ -44,6 +44,10 @@ struct Tests {
         let all = state.devices(matching: "")
         precondition(all.map(\.key) == ["b", "a"])
         precondition(all.first?.value.address == "100.64.0.2")
+        precondition(all.first?.value.dnsTarget == "beta.example.ts.net")
+        precondition(HomeDNS.homeName(for: "beta.example.ts.net") == "beta.home.arpa")
+        precondition(HomeDNS.homeName(for: "100.64.0.2").isEmpty)
+        precondition(all.last?.value.dnsTarget == nil)
         precondition(state.devices(matching: "ALPHA").first?.value.address == "fd7a::1")
         precondition(state.devices(matching: "0.2").count == 1)
         let profiles = try await service.profiles()
@@ -73,7 +77,18 @@ struct Tests {
         }
         precondition(summary("10.1.2.3") == "Home · 10.1.2.3")
         precondition(summary("100.64.0.3") == "Away · 100.64.0.3")
-        precondition(HomeDNS(plist: plist, hosts: "")?.summary == "Check /etc/hosts")
+        precondition(HomeDNS(plist: plist, hosts: "")?.summary == "DNS target unavailable")
+        let named: [String: Any] = ["Label": HomeDNS.label, "ProgramArguments": [
+            "/bin/bash", "/helper", "watch", "10.1.2.1@02:12:34:56:78:ab",
+            "beta.home.arpa", "beta.example.ts.net", "one.test"
+        ]]
+        let namedPlist = try PropertyListSerialization.data(fromPropertyList: named, format: .xml, options: 0)
+        func namedSummary(_ ip: String) -> String? {
+            HomeDNS(plist: namedPlist, hosts: "\(ip) one.test # \(HomeDNS.label)\n")?.summary
+        }
+        precondition(namedSummary("10.1.2.7") == "Home · 10.1.2.7")
+        precondition(namedSummary("100.64.1.8") == "Away · 100.64.1.8")
+        precondition(namedSummary("0.0.0.0") == "DNS target unavailable")
         precondition(HomeDNS.rule("Example.test", wholeDomain: true) == "*.example.test")
         precondition(HomeDNS.rule("*.EXAMPLE.test.", wholeDomain: true) == "*.example.test")
         precondition(HomeDNS.rule("a.test b.test", wholeDomain: true) == nil)

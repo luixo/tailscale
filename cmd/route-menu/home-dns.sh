@@ -25,23 +25,26 @@ routers() {
         }' | sort -u
 }
 
-validate_ip() {
+valid_ip() {
     local ip='^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$'
     local a b c d
-    [[ $1 =~ $ip ]] || die "Enter IPv4 addresses."
+    [[ $1 =~ $ip ]] || return 1
     IFS=. read -r a b c d <<< "$1"
-    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || die "Invalid IPv4 address."
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
     if [[ $2 == home ]]; then
-        (( a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) )) ||
-            die "Use a private LAN address."
+        (( a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ))
     else
-        (( a == 100 && b >= 64 && b <= 127 )) || die "Use a Tailscale IPv4 address."
+        (( a == 100 && b >= 64 && b <= 127 ))
     fi
 }
 
-validate_names() {
+valid_name() {
     local part='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
     local fqdn="^($part\.)+$part$"
+    [[ ${#1} -le 253 && $1 =~ $fqdn && ! $1 =~ ^[0-9.]+$ ]]
+}
+
+validate_names() {
     local names='^[a-z0-9.-]+( [a-z0-9.-]+)*$' name
     zone=
     if [[ $1 == \*.* ]]; then
@@ -51,17 +54,35 @@ validate_names() {
     fi
     [[ $1 =~ $names && ${#1} -le 2048 ]] || die "Enter a domain or space-separated hostnames."
     for name in $1; do
-        [[ ${#name} -le 253 && $name =~ $fqdn && ! $name =~ ^[0-9.]+$ ]] ||
-            die "Use full DNS names without schemes or paths."
+        valid_name "$name" || die "Use full DNS names without schemes or paths."
     done
 }
 
 validate() {
     local router='^([0-9]{1,3}\.){3}[0-9]{1,3}@([0-9a-f]{2}:){5}[0-9a-f]{2}$'
     [[ $1 =~ $router && $1 != *@00:00:00:00:00:00 ]] || die "Invalid router."
-    validate_ip "$2" home
-    validate_ip "$3" away
+    if ! valid_ip "$2" home; then
+        valid_name "$2" && [[ $2 == *.home.arpa ]] || die "Enter a home.arpa hostname or private LAN IPv4 address."
+    fi
+    if ! valid_ip "$3" away; then
+        valid_name "$3" && [[ $3 == *.ts.net ]] || die "Select a Tailscale device with a MagicDNS name or IPv4 address."
+    fi
     validate_names "$4"
+}
+
+# Ask only the matched router or MagicDNS, independent of the system search
+# domains and our own overrides. Existing installations can still use literals.
+target_ip() {
+    local target=$1 side=$2 server=$3 records ip
+    if valid_ip "$target" "$side"; then
+        printf '%s\n' "$target"
+        return
+    fi
+    records=$(dig +time=2 +tries=1 +short "@$server" -t A -q "$target.") || return 1
+    while IFS= read -r ip; do
+        if valid_ip "$ip" "$side"; then printf '%s\n' "$ip"; return; fi
+    done <<< "$records"
+    return 1
 }
 
 # Update only tagged lines. Preserve permissions and avoid replacing concurrent edits.
@@ -100,11 +121,18 @@ rewrite() (
 
 previous=
 apply() {
-    local address=$3
-    if routers | grep -Fx "$1" >/dev/null; then address=$2; fi
+    local address
+    if routers | grep -Fx "$1" >/dev/null; then
+        address=$(target_ip "$2" home "${1%@*}") || address=-
+    else
+        address=$(target_ip "$3" away 100.100.100.100) || address=-
+    fi
     if [[ $address != "$previous" ]]; then
         if [[ -n $zone ]]; then
             printf '%s\n' "$address"
+        elif [[ $address == - ]]; then
+            # Do not leave a stale mapping or fall through to public DNS.
+            rewrite 0.0.0.0 "$4"
         else
             rewrite "$address" "$4"
         fi
@@ -132,9 +160,9 @@ check_server() {
     local ip delay
     for delay in 0 1 1 2; do
         sleep "$delay"
-        if ip=$(answer) && [[ $ip == "$1" || $ip == "$2" ]]; then return; fi
+        if ip=$(answer) && { valid_ip "$ip" home || valid_ip "$ip" away; }; then return; fi
     done
-    die "Local DNS did not start on 127.0.0.1:$port."
+    die "Local DNS could not resolve the active target. Check the home router or MagicDNS."
 }
 
 check_zone() {
@@ -187,7 +215,7 @@ set_mac() (
     plutil -replace ProgramArguments.3 -string "$new" "$plist"
     if [[ -z $zone ]]; then apply "$new" "$lan" "$away" "$names"; fi
     launchctl bootstrap system "$plist"
-    if [[ -n $zone ]]; then check_server "$lan" "$away"; fi
+    if [[ -n $zone ]]; then check_server; fi
     trap - EXIT
     rm -f "$backup"
 )
@@ -276,7 +304,7 @@ plutil -lint "$plist"
 if [[ -n $zone ]]; then
     launchctl bootstrap system "$plist"
     trap 'launchctl bootout "system/$label"; rm -f "$plist" "$helper" "$helper.pl"' EXIT
-    check_server "$2" "$3"
+    check_server
     mkdir -p "$resolvers"
     (set -C; resolver_file > "$resolvers/$zone")
 else

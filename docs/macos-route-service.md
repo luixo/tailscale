@@ -166,24 +166,23 @@ before rebuilding.
 
 ### Home/Away DNS
 
-Route Menu maps a domain or a list of hostnames to one server's private LAN
-IPv4 address at home and its Tailscale IPv4 address elsewhere. This optional
+Route Menu maps a domain or a list of hostnames to a server's current
+LAN IPv4 address at home and its Tailscale IPv4 address elsewhere. This optional
 setting affects **all users of this Mac**. Enable it only if your network
 policy permits local DNS overrides. Other domains keep their existing DNS
 configuration, including WARP and MagicDNS.
 
-**Upgrading from exact names:** Your existing rule keeps its original scope.
-To cover a whole domain, note the addresses and router MAC, then choose
-**Remove Home/Away DNS** before enabling the new rule. This also replaces
-the installed helper. The Tailscale service and login stay in place.
+**Upgrading:** Existing rules keep their original addresses and scope.
+To switch to name-based targets or cover a whole domain, note your settings
+and choose **Remove Home/Away DNS** before enabling the new rule. This also
+replaces the installed helper. The Tailscale service and login stay in place.
 
 1. Connect to your home network and Tailscale. Check for conflicting entries
    in `/etc/hosts` and `/etc/resolver`. If you previously created a manual
    resolver for this domain, move it outside `/etc/resolver` first. Leave
    managed settings alone.
-2. Open **Settings → Home/Away DNS**. Check the router IP and MAC, choose
-   the scope below, enter the server's LAN address and select the same
-   server under **Away**. Use a stable LAN address or a DHCP reservation.
+2. Open **Settings → Home/Away DNS**. Check the router IP and MAC and
+   choose the scope:
    - **Domain + subdomains** (default): enter `example.test` or
      `*.example.test`. Both include `example.test` itself, `one.example.test`
      and any future name at any depth, such as `new.app.example.test`.
@@ -192,7 +191,12 @@ the installed helper. The Tailscale service and login stay in place.
      MX and TXT, are hidden for this zone.
    - **Exact names:** enter `one.example.test, two.example.test`. Only the
      listed names get tagged lines in `/etc/hosts`.
-3. Click **Enable Home/Away DNS** and approve the administrator prompt.
+3. Choose the Tailscale device under **Away**. For a device named `server`,
+   Route Menu suggests `server.home.arpa` for **Home**. Check that your
+   router resolves it, or enter another `home.arpa` name or private IPv4.
+   If the peer has no MagicDNS name, Route Menu uses its current IPv4 as a
+   fixed address.
+4. Click **Enable Home/Away DNS** and approve the administrator prompt.
    Check the address in Route Menu, then try a phone hotspot with WARP
    and Tailscale connected. Give macOS about 30 seconds to notice changes.
    On each network, replace the example below and check the actual destination:
@@ -206,6 +210,19 @@ the installed helper. The Tailscale service and login stay in place.
 The [helper](../cmd/route-menu/home-dns.sh) runs under `launchd` at boot,
 including when the app is closed. It matches the router's IP **and** MAC
 on an active IPv4 service. A different or missing signature selects Away.
+On network changes and about every 30 seconds, the helper looks up only
+the active target:
+
+- **Home:** query the matched router for the `home.arpa` name. Only a
+  private LAN IPv4 address is accepted.
+- **Away:** query Tailscale MagicDNS (`100.100.100.100`) for the selected
+  peer's full `*.ts.net` name. This works independently of DNS search
+  suffixes. Only a Tailscale-range IPv4 address is accepted.
+
+The menu shows the current result. If the lookup fails, the helper retries
+on its next check. Domain mode returns `SERVFAIL` and exact-name mode
+temporarily maps the names to `0.0.0.0` to avoid stale addresses.
+
 Router identification is a convenience, not authentication. Keep HTTPS
 certificate checks enabled. DNS only selects an address. Your server still
 needs a matching route and TLS certificate for each service.
@@ -228,9 +245,10 @@ for the saved router IP, which other networks may also use. Saving keeps
 the router IP, server addresses and hostnames unchanged. If the new MAC
 doesn't match the current router, the job selects Away.
 
-The selected addresses stay fixed even if you disconnect Tailscale or
-switch accounts. Keep the right tailnet connected when away. If the router
-IP or server address changes, remove the settings and set up again at home.
+Keep the right tailnet connected when away. Changes to either target's
+IPv4 address are picked up automatically when using names. If the router
+IP, a saved hostname or a fixed IP changes, remove the settings and set
+up again at home.
 On a new Mac, repeat setup and check that the server permits the new
 device's source IP.
 

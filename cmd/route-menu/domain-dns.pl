@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # SPDX-License-Identifier: BSD-3-Clause
 # Loopback-only, non-recursive DNS for one zone. The network watcher feeds
-# one IPv4 address per line; losing the watcher restarts the whole launch job.
+# an IPv4 address or "-" if lookup failed; EOF restarts the whole launch job.
 use strict;
 use warnings;
 use IO::Select;
@@ -40,9 +40,9 @@ sub reply {
     my $question = substr($packet, 12, $pos + 4 - 12);
     my $name = join('.', @labels);
     my $inside = $class == 1 && ($name eq $zone || $name =~ /\.\Q$zone\E\z/);
-    my $status = 0x8000 | ($flags & 0x0100) | ($inside ? 0x0400 : 5);
+    my $status = 0x8000 | ($flags & 0x0100) | (!$inside ? 5 : defined($address) ? 0x0400 : 2);
     # Return NOERROR with no data for AAAA, HTTPS, etc. Never forward queries.
-    my $answer = $inside && ($type == 1 || $type == 255)
+    my $answer = $inside && defined($address) && ($type == 1 || $type == 255)
         ? pack('nnnNn', 0xc00c, 1, 1, 5, 4) . $address : '';
     return pack('nnnnnn', $id, $status, 1, length($answer) ? 1 : 0, 0, 0)
         . $question . $answer;
@@ -58,9 +58,13 @@ while (1) {
             sysread(STDIN, my $data, 1024) or exit 1;
             $updates .= $data;
             while ($updates =~ s/^([^\n]*)\n//) {
-                $address = inet_pton(AF_INET, $1) or die "Invalid watcher address";
+                if ($1 eq '-') {
+                    undef $address;
+                } else {
+                    $address = inet_pton(AF_INET, $1) or die "Invalid watcher address";
+                }
             }
-            $read->add($udp, $tcp) if defined $address;
+            $read->add($udp, $tcp);
         } elsif ($socket == $udp) {
             my $peer = recv($udp, my $packet, 4096, 0);
             next unless defined $peer;
