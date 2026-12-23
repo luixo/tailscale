@@ -136,9 +136,11 @@ with `--menu` separately.
 
 Builds are manual. With write access, open
 [Actions → Route Menu](https://github.com/luixo/tailscale/actions/workflows/route-menu.yml),
-click **Run workflow**, leave `main` selected and confirm. The workflow
-builds the latest `macos/route-service` source. GitHub retains the ZIP
-for 90 days.
+click **Run workflow**, leave `main` selected and confirm. Linux checks the
+scripts and runs the Swift service and Home/Away DNS tests on the latest
+`macos/route-service` commit. Only after they pass does macOS build that
+same commit, sign the universal app, verify the ZIP and upload it.
+GitHub retains the ZIP for 90 days.
 
 **Build locally:** The download is ad hoc signed and isn't notarized.
 If macOS blocks it, build from source on your Mac. Install the Xcode Command

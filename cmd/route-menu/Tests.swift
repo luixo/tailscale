@@ -70,7 +70,6 @@ struct Tests {
         let invalid = Data(#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com.evil.example/a/x","Peer":null}"#.utf8)
         let signedOut = try JSONDecoder().decode(Status.self, from: invalid)
         precondition(signedOut.needsLogin && signedOut.loginURL == nil && signedOut.devices(matching: "").isEmpty)
-        print("Route Menu service tests passed")
 
         let router = "10.1.2.1@02:12:34:56:78:ab"
         func settings(_ home: String, _ away: String, _ rule: String) throws -> HomeDNS? {
@@ -113,11 +112,6 @@ struct Tests {
         precondition(replacement == "02:12:34:56:78:cd")
         precondition((try? HomeDNS.currentMAC(for: router, among: [current[0]])) == nil)
         precondition((try? HomeDNS.currentMAC(for: router, among: current + ["10.1.2.1@02:12:34:56:78:ef"])) == nil)
-        let dnsTests = Process()
-        dnsTests.executableURL = URL(fileURLWithPath: "/bin/bash")
-        dnsTests.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("home-dns-test.sh").path]
-        try dnsTests.run()
-        dnsTests.waitUntilExit()
-        precondition(dnsTests.terminationStatus == 0)
+        print("Route Menu service tests passed")
     }
 }

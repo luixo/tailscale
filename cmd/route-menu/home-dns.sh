@@ -62,12 +62,10 @@ validate_domains() {
 validate() {
     local router='^([0-9]{1,3}\.){3}[0-9]{1,3}@([0-9a-f]{2}:){5}[0-9a-f]{2}$'
     [[ $1 =~ $router && $1 != *@00:00:00:00:00:00 ]] || die "Invalid router."
-    if ! valid_ip "$2" home; then
-        valid_name "$2" && [[ $2 == *.home.arpa ]] || die "Enter a home.arpa hostname or private LAN IPv4 address."
-    fi
-    if ! valid_ip "$3" away; then
-        valid_name "$3" && [[ $3 == *.ts.net ]] || die "Select a Tailscale device with a MagicDNS name or IPv4 address."
-    fi
+    valid_ip "$2" home || { valid_name "$2" && [[ $2 == *.home.arpa ]]; } ||
+        die "Enter a home.arpa hostname or private LAN IPv4 address."
+    valid_ip "$3" away || { valid_name "$3" && [[ $3 == *.ts.net ]]; } ||
+        die "Select a Tailscale device with a MagicDNS name or IPv4 address."
     validate_domains "$4"
 }
 
