@@ -242,7 +242,10 @@ struct Panel: View {
                     Button("Sign out…") { confirmLogout = true }.disabled(model.busy != nil)
                 }
                 Divider()
-                Toggle("Launch at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                Toggle("Launch at login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { enabled in Task { @MainActor in await setLaunchAtLogin(enabled) } }
+                ))
                 Link("Manage devices", destination: URL(string: "https://login.tailscale.com/admin/machines")!)
             } label: {
                 Label("Settings", systemImage: "gearshape")
@@ -256,18 +259,16 @@ struct Panel: View {
         }.buttonStyle(.borderless)
     }
 
-    private func setLaunchAtLogin(_ enabled: Bool) {
-        Task {
-            do {
-                if enabled { try SMAppService.mainApp.register() }
-                else { try await SMAppService.mainApp.unregister() }
-            } catch {
-                model.message = "Couldn’t change startup settings. Check Login Items in System Settings."
-            }
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-            if SMAppService.mainApp.status == .requiresApproval {
-                SMAppService.openSystemSettingsLoginItems()
-            }
+    private func setLaunchAtLogin(_ enabled: Bool) async {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try await SMAppService.mainApp.unregister() }
+        } catch {
+            model.message = "Couldn’t change startup settings. Check Login Items in System Settings."
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+        if SMAppService.mainApp.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
         }
     }
 }
