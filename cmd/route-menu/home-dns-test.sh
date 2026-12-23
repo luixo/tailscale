@@ -59,8 +59,8 @@ launchctl() {
             validate_domains "${args[3]}"
             /usr/bin/perl "$helper.pl" "$zones" "$port" <> "$root/updates" &
             echo "$!" > "$root/pid"
-            previous=
-            apply "${args[@]}" > "$root/updates"
+            # Like launchd, start the watcher outside the installer's EXIT trap.
+            mock_uid=1 /bin/bash "$helper" watch "${args[@]}" > "$root/updates"
             # Rollback also starts a listener asynchronously. Wait before asserting its answers.
             check_server
             if [[ -f $root/conflict ]]; then
