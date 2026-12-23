@@ -74,6 +74,15 @@ struct Tests {
         precondition(summary("10.1.2.3") == "Home · 10.1.2.3")
         precondition(summary("100.64.0.3") == "Away · 100.64.0.3")
         precondition(HomeDNS(plist: plist, hosts: "")?.summary == "Check /etc/hosts")
+        let router = "10.1.2.1@02:12:34:56:78:ab"
+        let current = ["10.9.8.1@02:00:00:00:00:01", "10.1.2.1@02:12:34:56:78:cd"]
+        precondition(HomeDNS.normalizedMAC(" 02-12-34-56-78-AB ") == "02:12:34:56:78:ab")
+        precondition(HomeDNS.normalizedMAC("00:00:00:00:00:00") == nil)
+        precondition(HomeDNS.normalizedMAC("02:12:34:56:78:zz") == nil)
+        let replacement = try HomeDNS.currentMAC(for: router, among: current)
+        precondition(replacement == "02:12:34:56:78:cd")
+        precondition((try? HomeDNS.currentMAC(for: router, among: [current[0]])) == nil)
+        precondition((try? HomeDNS.currentMAC(for: router, among: current + ["10.1.2.1@02:12:34:56:78:ef"])) == nil)
         let dnsTests = Process()
         dnsTests.executableURL = URL(fileURLWithPath: "/bin/bash")
         dnsTests.arguments = [URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("home-dns-test.sh").path]

@@ -166,7 +166,7 @@ before rebuilding.
 
 ### Home/Away DNS
 
-Route Menu 1.1 can map specific hostnames to one server's private LAN IPv4
+Route Menu can map specific hostnames to one server's private LAN IPv4
 address at home and its Tailscale IPv4 address elsewhere. This optional
 setting affects **all users of this Mac**. Enable it only if your network
 policy permits local hostname overrides. It leaves WARP, MagicDNS and other
@@ -198,9 +198,17 @@ certificate checks enabled. The job maintains tagged lines in `/etc/hosts`;
 it doesn't run a DNS server. Apps using their own resolver or cached
 connections may behave differently. `dig` skips the hosts file.
 
+**Change the router MAC:** Enabling Home/Away DNS saves the detected MAC
+unless you edit it. To change it later, open **Settings → Home/Away DNS**,
+enter the new MAC or click **Read current MAC** while at home, then click
+**Save MAC** and approve the prompt. Reading only fills the field. It looks
+for the saved router IP, which other networks may also use. Saving keeps
+the router IP, server addresses and hostnames unchanged. If the new MAC
+doesn't match the current router, the job selects Away.
+
 The selected addresses stay fixed even if you disconnect Tailscale or
 switch accounts. Keep the right tailnet connected when away. If the router
-or server address changes, remove the settings and set up again at home.
+IP or server address changes, remove the settings and set up again at home.
 On a new Mac, repeat setup and check that the server permits the new
 device's source IP.
 

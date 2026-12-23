@@ -15,11 +15,29 @@ scutil() { cat "$root/network"; }
 notifyutil() { :; }
 chown() { :; }
 install() { cp "$7" "$8"; }
-plutil() { if [[ -x /usr/bin/plutil ]]; then /usr/bin/plutil "$@"; fi; }
+plutil() {
+    if [[ -x /usr/bin/plutil ]]; then
+        /usr/bin/plutil "$@"
+        return
+    fi
+    python3 - "$@" <<'PY'
+import pathlib, plistlib, sys
+path = pathlib.Path(sys.argv[-1])
+data = plistlib.loads(path.read_bytes())
+if sys.argv[1] == "-extract":
+    print(data["ProgramArguments"][int(sys.argv[2].split(".")[1])])
+elif sys.argv[1] == "-replace":
+    assert sys.argv[2:4] == ["ProgramArguments.3", "-string"]
+    data["ProgramArguments"][3] = sys.argv[4]
+    path.write_bytes(plistlib.dumps(data))
+PY
+}
 launchctl() {
     case $1 in
         print) [[ -e $root/loaded ]] ;;
-        bootstrap) [[ ! -e $root/fail ]] && touch "$root/loaded" ;;
+        bootstrap)
+            if [[ -e $root/fail ]]; then rm "$root/fail"; return 1; fi
+            touch "$root/loaded" ;;
         bootout) rm "$root/loaded" ;;
         *) exit 2 ;;
     esac
@@ -60,15 +78,37 @@ reject "$router" 10.1.2.3 100.128.0.3 "$names"
 reject "$router" 10.1.2.3 100.64.0.3 'name.test</string>'
 reject "$router" 10.1.2.3 100.64.0.3 $'one.test\n127.0.0.1 other.test'
 reject "$router" 10.1.2.3 100.64.0.3 '*.example.test'
+reject "${args[@]}" 'invalid'
 touch "$root/fail"
 reject "${args[@]}"
-rm "$root/fail"
+[[ ! -e $root/fail ]]
 echo "10.9.8.7 other.test ONE.EXAMPLE.TEST." >> "$root/hosts"
 if run install "${args[@]}" 2>/dev/null; then exit 1; fi
 grep -q 'ONE.EXAMPLE.TEST' "$root/hosts"
 cp "$root/original" "$root/hosts"
+other=02:12:34:56:78:cd
+run install "${args[@]}" "$other"
+expect 100.64.0.3
+grep -Fq "10.1.2.1@$other" "$plist"
+run remove
 run install "${args[@]}"
 [[ -f $plist && -f $root/loaded ]]
+expect 10.1.2.3
+cp "$plist" "$root/before"
+if run set-mac "$router" 00:00:00:00:00:00 2>/dev/null; then exit 1; fi
+if run set-mac "10.1.2.1@$other" "$other" 2>/dev/null; then exit 1; fi
+cmp "$root/before" "$plist"
+touch "$root/fail"
+if run set-mac "$router" "$other"; then exit 1; fi
+cmp "$root/before" "$plist"
+[[ -f $root/loaded && ! -e $root/fail ]]
+expect 10.1.2.3
+run set-mac "$router" "$other"
+[[ -f $root/loaded ]]
+grep -Fq "10.1.2.1@$other" "$plist"
+grep -Fq "$names" "$plist"
+expect 100.64.0.3
+run set-mac "10.1.2.1@$other" "${router#*@}"
 expect 10.1.2.3
 network 02:12:34:56:78:CD
 /bin/bash "$helper" watch "${args[@]}"

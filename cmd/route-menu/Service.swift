@@ -207,6 +207,29 @@ struct HomeDNS {
         return String(decoding: result.data, as: UTF8.self).split(separator: "\n").map(String.init)
     }
 
+    static func normalizedMAC(_ value: String) -> String? {
+        let mac = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "-", with: ":")
+        guard mac != "00:00:00:00:00:00",
+              mac.range(of: #"^([0-9a-f]{2}:){5}[0-9a-f]{2}$"#, options: .regularExpression) != nil
+        else { return nil }
+        return mac
+    }
+
+    static func currentMAC(for router: String, among routers: [String]) throws -> String {
+        let prefix = String(router.prefix { $0 != "@" }) + "@"
+        let matches = routers.filter { $0.hasPrefix(prefix) }
+        guard !matches.isEmpty else { throw Service.Failure("No active router with that IP address.") }
+        guard matches.count == 1 || matches.contains(router) else {
+            throw Service.Failure("Multiple routers have this IP. Enter the MAC manually.")
+        }
+        let match = matches.contains(router) ? router : matches[0]
+        guard let mac = normalizedMAC(String(match.dropFirst(prefix.count))) else {
+            throw Service.Failure("Couldn’t read the router MAC.")
+        }
+        return mac
+    }
+
     static func configure(_ arguments: [String]) async throws {
         // Pass data as argv through both interpreters, including paths with spaces or quotes.
         let source = """

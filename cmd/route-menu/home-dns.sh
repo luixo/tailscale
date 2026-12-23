@@ -97,6 +97,35 @@ apply() {
 
 loaded() { launchctl print "system/$label" >/dev/null 2>&1; }
 
+# Existing installations already accept the new router signature in watch mode.
+set_mac() (
+    [[ -f $plist && ! -L $plist && -f $helper && ! -L $helper ]] || die "Home/Away DNS is not installed."
+    old=$(plutil -extract ProgramArguments.3 raw -o - "$plist")
+    [[ $old == "$1" ]] || die "Router settings changed. Reopen Home/Away DNS."
+    new="${old%@*}@$2"
+    lan=$(plutil -extract ProgramArguments.4 raw -o - "$plist")
+    away=$(plutil -extract ProgramArguments.5 raw -o - "$plist")
+    names=$(plutil -extract ProgramArguments.6 raw -o - "$plist")
+    validate "$new" "$lan" "$away" "$names"
+    [[ $old != "$new" ]] || return 0
+
+    backup=$(mktemp "${plist}.backup.XXXXXX")
+    trap 'rm -f "$backup"' EXIT
+    cp -p "$plist" "$backup"
+    if loaded; then launchctl bootout "system/$label"; fi
+    trap '
+        mv -f "$backup" "$plist"
+        launchctl bootstrap system "$plist" || echo "Could not restart Home/Away DNS." >&2
+        previous=
+        apply "$old" "$lan" "$away" "$names"
+    ' EXIT
+    plutil -replace ProgramArguments.3 -string "$new" "$plist"
+    apply "$new" "$lan" "$away" "$names"
+    launchctl bootstrap system "$plist"
+    trap - EXIT
+    rm -f "$backup"
+)
+
 [[ $(uname -s) == Darwin ]] || die "Requires macOS."
 if [[ ${1:-} == routers ]]; then routers; exit; fi
 [[ $(id -u) == 0 ]] || die "Run with administrator privileges."
@@ -107,8 +136,13 @@ case "${1:-}" in
         rewrite "" ""
         rm -f "$plist" "$helper"
         exit ;;
-    install|watch) [[ $# == 5 ]] || die "Expected router, LAN IP, Tailscale IP and hostnames." ;;
-    *) die "Expected routers, install, watch or remove." ;;
+    set-mac)
+        [[ $# == 3 ]] || die "Expected saved router and new MAC."
+        set_mac "$2" "$3"
+        exit ;;
+    install) [[ $# == 5 || $# == 6 ]] || die "Expected router, LAN IP, Tailscale IP, hostnames and optional MAC." ;;
+    watch) [[ $# == 5 ]] || die "Expected router, LAN IP, Tailscale IP and hostnames." ;;
+    *) die "Expected routers, install, set-mac, watch or remove." ;;
 esac
 mode=$1
 shift
@@ -126,6 +160,10 @@ if loaded || [[ -e $plist || -L $plist || -e $helper || -L $helper ]]; then
     die "Home/Away DNS already exists. Remove it before changing settings."
 fi
 routers | grep -Fx "$1" >/dev/null || die "Reconnect to the selected home router."
+if [[ $# == 5 ]]; then
+    set -- "${1%@*}@$5" "$2" "$3" "$4"
+    validate "$@"
+fi
 mkdir -p "${helper%/*}"
 install -o root -g wheel -m 755 "$0" "$helper"
 trap 'rm -f "$plist" "$helper"' EXIT
