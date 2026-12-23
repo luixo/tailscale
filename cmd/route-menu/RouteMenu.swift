@@ -98,7 +98,7 @@ struct Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if showDNS {
-                DNSSettings(model: model).id(model.homeDNS?.router)
+                DNSSettings(model: model).id(model.homeDNS.map { [$0.router, $0.lan, $0.away] })
             } else {
                 overview
                 if let dns = model.homeDNS {
@@ -302,8 +302,8 @@ private struct DNSSettings: View {
     @State private var routers: [String] = []
     @State private var router = ""
     @State private var draftMAC: String?
-    @State private var lan = ""
-    @State private var away = ""
+    @State private var draftHome: String?
+    @State private var draftAway: String?
     @State private var hosts = ""
     @State private var wholeDomain = true
 
@@ -314,10 +314,70 @@ private struct DNSSettings: View {
     private var savedMAC: String { String(identity.split(separator: "@").last ?? "") }
     private var mac: String? { HomeDNS.normalizedMAC(draftMAC ?? savedMAC) }
 
-    private var canInstall: Bool {
-        guard model.busy == nil, !router.isEmpty, mac != nil, rule != nil, !lan.isEmpty,
-              let status = model.status, status.connected else { return false }
-        return status.Peer?.values.contains(where: { $0.dnsTarget == away }) == true
+    private var away: String? {
+        // Keep the saved full name until the user edits it, even across account changes.
+        guard let draftAway else { return model.homeDNS?.away }
+        return model.status?.dnsTarget(matching: draftAway)
+    }
+
+    private var awayText: String {
+        if let draftAway { return draftAway }
+        guard let target = model.homeDNS?.away else { return "" }
+        return target.hasSuffix(".ts.net") ? String(target.prefix { $0 != "." }) : target
+    }
+
+    private var homeText: String {
+        if let draftHome { return draftHome }
+        guard let away else { return model.homeDNS?.lan ?? "" }
+        return model.homeDNS?.suggestedHome(for: away) ?? HomeDNS.homeName(for: away)
+    }
+
+    private var home: String { HomeDNS.normalizedName(homeText) }
+
+    private var canSave: Bool {
+        guard model.busy == nil, let mac, let away, !home.isEmpty else { return false }
+        if let dns = model.homeDNS {
+            return mac != savedMAC || home != dns.lan || away != dns.away
+        }
+        return !router.isEmpty && rule != nil
+    }
+
+    private var targetEditor: some View {
+        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+            GridRow {
+                Text("Away")
+                HStack {
+                    TextField("Tailscale device name", text: Binding(
+                        get: { awayText },
+                        set: { draftAway = $0 }
+                    )).accessibilityLabel("Away Tailscale device").help(away ?? "Type a device name or choose a peer")
+                    Menu {
+                        ForEach(model.status?.devices(matching: "") ?? [], id: \.key) { row in
+                            if let target = row.value.dnsTarget {
+                                Button("\(row.value.name) · \(row.value.address ?? target)") {
+                                    draftAway = target
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Choose a Tailscale device", systemImage: "chevron.down.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .disabled(model.status?.connected != true)
+                }
+            }
+            GridRow {
+                Text("Home")
+                TextField("server.home.arpa or LAN IPv4", text: Binding(
+                    get: { homeText }, set: { draftHome = $0 }
+                )).accessibilityLabel("Home hostname or private IPv4 address")
+            }
+            if draftAway != nil && away == nil {
+                Text("Connect to Tailscale and choose a matching device.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.disabled(model.busy != nil)
     }
 
     @ViewBuilder private var macEditor: some View {
@@ -358,18 +418,16 @@ private struct DNSSettings: View {
             } else {
                 Text(dns.names.joined(separator: "\n")).textSelection(.enabled)
             }
-            Text("Home: \(dns.lan)\nAway: \(dns.away)")
-                .font(.callout).textSelection(.enabled)
+            targetEditor
             Text("Home router: \(routerIP)")
             macEditor
             Text("Use Read current MAC only on your home network.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Save MAC…") {
-                guard let mac else { return }
-                model.perform("Saving router MAC…") {
-                    try await HomeDNS.configure(["set-mac", dns.router, mac])
-                }
-            }.disabled(model.busy != nil || mac == nil || mac == savedMAC)
+            Button("Save changes…") {
+                guard let mac, let away else { return }
+                let args = ["update", dns.router, mac, dns.lan, dns.away, home, away]
+                model.perform("Saving DNS settings…") { try await HomeDNS.configure(args) }
+            }.disabled(!canSave)
             Button("Remove Home/Away DNS…", role: .destructive) {
                 model.perform("Removing DNS settings…") { try await HomeDNS.configure(["remove"]) }
             }.disabled(model.busy != nil)
@@ -397,34 +455,18 @@ private struct DNSSettings: View {
                 TextField("Hostnames, separated by commas", text: $hosts, axis: .vertical)
                     .lineLimit(2...4)
             }
-            Picker("Away", selection: $away) {
-                Text("Choose a Tailscale device").tag("")
-                ForEach(model.status?.devices(matching: "") ?? [], id: \.key) { row in
-                    if let target = row.value.dnsTarget {
-                        Text("\(row.value.name) · \(row.value.address ?? target)").tag(target)
-                    }
-                }
-            }
-            .onChange(of: away) { [away] selected in
-                if lan.isEmpty || lan == HomeDNS.homeName(for: away) {
-                    lan = HomeDNS.homeName(for: selected)
-                }
-            }
-            TextField("Home: server.home.arpa or LAN IPv4", text: $lan)
-                .accessibilityLabel("Home hostname or private IPv4 address")
+            targetEditor
             Text(wholeDomain
                 ? "Administrator approval installs a local DNS helper for this domain for all users. It runs even after you quit."
                 : "Administrator approval installs a system job that updates /etc/hosts for all users, even after you quit.")
                 .font(.callout).foregroundStyle(.secondary)
             Button("Enable Home/Away DNS…") {
-                guard let mac, let rule else { return }
-                var home = lan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if home.hasSuffix(".") { home.removeLast() }
+                guard let mac, let rule, let away else { return }
                 var args = ["install", router, home, away, rule]
                 if mac != savedMAC { args.append(mac) }
                 model.perform("Setting up DNS…") { try await HomeDNS.configure(args) }
             }
-            .disabled(!canInstall)
+            .disabled(!canSave)
             .task { if routers.isEmpty { await detect() } }
         }
     }

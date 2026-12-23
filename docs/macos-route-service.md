@@ -173,9 +173,9 @@ policy permits local DNS overrides. Other domains keep their existing DNS
 configuration, including WARP and MagicDNS.
 
 **Upgrading:** Existing rules keep their original addresses and scope.
-To switch to name-based targets or cover a whole domain, note your settings
-and choose **Remove Home/Away DNS** before enabling the new rule. This also
-replaces the installed helper. The Tailscale service and login stay in place.
+Edit the targets in place to switch from fixed addresses to names. To
+change the scope, note your settings and choose **Remove Home/Away DNS**
+before enabling the new rule. The Tailscale service and login stay in place.
 
 1. Connect to your home network and Tailscale. Check for conflicting entries
    in `/etc/hosts` and `/etc/resolver`. If you previously created a manual
@@ -191,7 +191,8 @@ replaces the installed helper. The Tailscale service and login stay in place.
      MX and TXT, are hidden for this zone.
    - **Exact names:** enter `one.example.test, two.example.test`. Only the
      listed names get tagged lines in `/etc/hosts`.
-3. Choose the Tailscale device under **Away**. For a device named `server`,
+3. In **Away**, type a Tailscale device name or choose it from the menu.
+   For a device named `server`,
    Route Menu suggests `server.home.arpa` for **Home**. Check that your
    router resolves it, or enter another `home.arpa` name or private IPv4.
    If the peer has no MagicDNS name, Route Menu uses its current IPv4 as a
@@ -237,18 +238,23 @@ Check the helper directly with `dig @127.0.0.1 -p 15353 example.test A`.
 Plain `dig` skips macOS split DNS and `/etc/hosts`. Apps with their own DNS
 or cached connections may behave differently.
 
+**Change servers:** Open **Settings → Home/Away DNS** and edit **Away**,
+**Home** or both. A short name must match exactly one device on the
+connected tailnet. For ambiguous names, pick the device from the menu.
+Changing **Away** updates the suggested `server.home.arpa` name while
+preserving a custom Home target. Check both fields, click **Save changes**
+and approve the prompt. The helper restarts with the original DNS scope.
+
 **Change the router MAC:** Enabling Home/Away DNS saves the detected MAC
 unless you edit it. To change it later, open **Settings → Home/Away DNS**,
 enter the new MAC or click **Read current MAC** while at home, then click
-**Save MAC** and approve the prompt. Reading only fills the field. It looks
-for the saved router IP, which other networks may also use. Saving keeps
-the router IP, server addresses and hostnames unchanged. If the new MAC
+**Save changes** and approve the prompt. Reading only fills the field. It
+looks for the saved router IP, which other networks may also use. If the new MAC
 doesn't match the current router, the job selects Away.
 
 Keep the right tailnet connected when away. Changes to either target's
 IPv4 address are picked up automatically when using names. If the router
-IP, a saved hostname or a fixed IP changes, remove the settings and set
-up again at home.
+IP changes, remove the settings and set up again at home.
 On a new Mac, repeat setup and check that the server permits the new
 device's source IP.
 
@@ -262,8 +268,8 @@ sudo /bin/bash /Library/PrivilegedHelperTools/io.github.luixo.route-menu.home-dn
 This removes the managed resolver file or tagged entries, helper and launch
 job, independently of the Tailscale service. If the resolver was edited,
 review it and move it outside `/etc/resolver` before retrying removal.
-Updating the app alone leaves an installed helper unchanged; remove and
-re-enable the feature to upgrade the helper.
+Updating the app alone leaves an installed helper unchanged. Saving edited
+settings or removing and re-enabling the feature updates the helper.
 
 ## Troubleshooting
 

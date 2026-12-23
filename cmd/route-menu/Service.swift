@@ -70,6 +70,17 @@ struct Status: Decodable {
             return order == .orderedSame ? lhs.key < rhs.key : order == .orderedAscending
         }
     }
+
+    func dnsTarget(matching input: String) -> String? {
+        guard connected else { return nil }
+        let text = HomeDNS.normalizedName(input)
+        guard !text.isEmpty else { return nil }
+        let matches = (Peer ?? [:]).values.compactMap { device -> String? in
+            guard let target = device.dnsTarget else { return nil }
+            return target == text || device.name.lowercased() == text ? target : nil
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
 }
 
 struct Profile: Decodable, Identifiable {
@@ -197,6 +208,16 @@ struct HomeDNS {
     static func homeName(for target: String) -> String {
         guard target.hasSuffix(".ts.net"), let label = target.split(separator: ".").first else { return "" }
         return "\(label).home.arpa"
+    }
+
+    static func normalizedName(_ input: String) -> String {
+        var name = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        return name
+    }
+
+    func suggestedHome(for target: String) -> String {
+        lan == Self.homeName(for: away) ? Self.homeName(for: target) : lan
     }
 
     static func rule(_ input: String, wholeDomain: Bool) -> String? {

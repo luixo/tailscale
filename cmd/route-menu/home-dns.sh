@@ -189,8 +189,13 @@ check_zone() {
 
 loaded() { launchctl print "system/$label" >/dev/null 2>&1; }
 
-# Existing installations already accept the new router signature in watch mode.
-set_mac() (
+install_helpers() {
+    install -o root -g wheel -m 755 "$0" "$helper"
+    if [[ -n $zone ]]; then install -o root -g wheel -m 644 "$(dirname "$0")/domain-dns.pl" "$helper.pl"; fi
+}
+
+# Keep the scope fixed and reject a stale editor before stopping the watcher.
+update_settings() (
     [[ -f $plist && ! -L $plist && -f $helper && ! -L $helper ]] || die "Home/Away DNS is not installed."
     old=$(plutil -extract ProgramArguments.3 raw -o - "$plist")
     [[ $old == "$1" ]] || die "Router settings changed. Reopen Home/Away DNS."
@@ -198,26 +203,46 @@ set_mac() (
     lan=$(plutil -extract ProgramArguments.4 raw -o - "$plist")
     away=$(plutil -extract ProgramArguments.5 raw -o - "$plist")
     names=$(plutil -extract ProgramArguments.6 raw -o - "$plist")
-    validate "$new" "$lan" "$away" "$names"
-    [[ $old != "$new" ]] || return 0
+    if [[ $# == 6 && ( $lan != "$3" || $away != "$4" ) ]]; then
+        die "DNS targets changed. Reopen Home/Away DNS."
+    fi
+    new_lan=${5-$lan}
+    new_away=${6-$away}
+    validate "$new" "$new_lan" "$new_away" "$names"
+    if [[ -n $zone && ( ! -f $helper.pl || -L $helper.pl ) ]]; then die "Check the installed DNS listener."; fi
+    [[ $old != "$new" || $lan != "$new_lan" || $away != "$new_away" ]] || return 0
 
-    backup=$(mktemp "${plist}.backup.XXXXXX")
-    trap 'rm -f "$backup"' EXIT
-    cp -p "$plist" "$backup"
+    backup=$(mktemp -d "${helper}.backup.XXXXXX")
+    trap 'rm -rf "$backup"' EXIT
+    cp -p "$plist" "$backup/job"
+    cp -p "$helper" "$backup/watch"
+    if [[ -n $zone ]]; then cp -p "$helper.pl" "$backup/server"; fi
+    cp -p "$plist" "$backup/new.plist"
+    plutil -replace ProgramArguments.3 -string "$new" "$backup/new.plist"
+    plutil -replace ProgramArguments.4 -string "$new_lan" "$backup/new.plist"
+    plutil -replace ProgramArguments.5 -string "$new_away" "$backup/new.plist"
     if loaded; then launchctl bootout "system/$label"; fi
     trap '
         if loaded; then launchctl bootout "system/$label"; fi
-        mv -f "$backup" "$plist"
+        mv -f "$backup/job" "$plist"
+        mv -f "$backup/watch" "$helper"
+        if [[ -n $zone ]]; then mv -f "$backup/server" "$helper.pl"; fi
+        rm -rf "$backup"
         launchctl bootstrap system "$plist" || echo "Could not restart Home/Away DNS." >&2
         previous=
         if [[ -z $zone ]]; then apply "$old" "$lan" "$away" "$names"; fi
     ' EXIT
-    plutil -replace ProgramArguments.3 -string "$new" "$plist"
-    if [[ -z $zone ]]; then apply "$new" "$lan" "$away" "$names"; fi
+    # Older installed watchers only understand numeric addresses.
+    if [[ ! $0 -ef $helper ]]; then install_helpers; fi
+    mv -f "$backup/new.plist" "$plist"
+    if [[ -z $zone ]]; then
+        apply "$new" "$new_lan" "$new_away" "$names"
+        [[ $previous != - ]] || die "Could not resolve the active DNS target."
+    fi
     launchctl bootstrap system "$plist"
     if [[ -n $zone ]]; then check_server; fi
     trap - EXIT
-    rm -f "$backup"
+    rm -rf "$backup"
 )
 
 [[ $(uname -s) == Darwin ]] || die "Requires macOS."
@@ -256,10 +281,14 @@ case "${1:-}" in
         exit ;;
     set-mac)
         [[ $# == 3 ]] || die "Expected saved router and new MAC."
-        set_mac "$2" "$3"
+        update_settings "$2" "$3"
+        exit ;;
+    update)
+        [[ $# == 7 ]] || die "Expected router, MAC, saved targets and new targets."
+        update_settings "$2" "$3" "$4" "$5" "$6" "$7"
         exit ;;
     install) [[ $# == 5 || $# == 6 ]] || die "Expected router, LAN IP, Tailscale IP, hostnames and optional MAC." ;;
-    *) die "Expected routers, install, set-mac, watch or remove." ;;
+    *) die "Expected routers, install, update, set-mac, watch or remove." ;;
 esac
 shift
 validate "$@"
@@ -278,9 +307,8 @@ if [[ -n $zone ]]; then
     user='<key>UserName</key><string>nobody</string>'
 fi
 mkdir -p "${helper%/*}"
-install -o root -g wheel -m 755 "$0" "$helper"
 trap 'rm -f "$plist" "$helper" "$helper.pl"' EXIT
-if [[ -n $zone ]]; then install -o root -g wheel -m 644 "$(dirname "$0")/domain-dns.pl" "$helper.pl"; fi
+install_helpers
 # All interpolated values have passed the ASCII allowlists above.
 cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

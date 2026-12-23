@@ -21,6 +21,8 @@ dig() {
         *"@127.0.0.1 "*) command dig "$@" ;;
         *"@10.1.2.1 -t A -q beta.home.arpa.") echo home >> "$root/lookups"; cat "$root/lan" ;;
         *"@100.100.100.100 -t A -q beta.example.ts.net.") echo away >> "$root/lookups"; cat "$root/peer" ;;
+        *"@10.1.2.1 -t A -q gamma.home.arpa.") echo 10.1.2.10 ;;
+        *"@100.100.100.100 -t A -q gamma.example.ts.net.") echo 100.64.0.10 ;;
         *) echo "Unexpected DNS query: $*" >&2; return 1 ;;
     esac
 }
@@ -38,8 +40,9 @@ data = plistlib.loads(path.read_bytes())
 if sys.argv[1] == "-extract":
     print(data["ProgramArguments"][int(sys.argv[2].split(".")[1])])
 elif sys.argv[1] == "-replace":
-    assert sys.argv[2:4] == ["ProgramArguments.3", "-string"]
-    data["ProgramArguments"][3] = sys.argv[4]
+    index = int(sys.argv[2].split(".")[1])
+    assert index in (3, 4, 5) and sys.argv[3] == "-string"
+    data["ProgramArguments"][index] = sys.argv[4]
     path.write_bytes(plistlib.dumps(data))
 PY
 }
@@ -177,6 +180,20 @@ echo 100.64.1.9 > "$root/peer"
 /bin/bash "$helper" watch "${named[@]}"
 expect 100.64.1.9
 [[ $(cat "$root/lookups") == $'home\nhome\nhome\naway\naway\naway' ]]
+change=("$router" "${router#*@}" beta.home.arpa beta.example.ts.net gamma.home.arpa gamma.example.ts.net)
+cp "$plist" "$root/before"
+echo '# previous watcher' >> "$helper"
+touch "$root/fail"
+if run update "${change[@]}"; then exit 1; fi
+cmp "$root/before" "$plist"
+grep -Fq 'previous watcher' "$helper"
+expect 100.64.1.9
+run update "${change[@]}"
+expect 100.64.0.10
+cmp "$script" "$helper"
+if run update "${change[@]}" 2>/dev/null; then exit 1; fi
+if run update "$router" "$other" gamma.home.arpa gamma.example.ts.net invalid gamma.example.ts.net 2>/dev/null; then exit 1; fi
+expect 100.64.0.10
 run remove
 network 02:12:34:56:78:AB
 echo 10.1.2.3 > "$root/lan"
@@ -211,8 +228,11 @@ echo '-' > "$root/updates"
 query new.example.test. A +noshort +noall +comments | grep -q 'status: SERVFAIL'
 echo '100.64.0.3' > "$root/updates"
 [[ $(query next.example.test. A) == 100.64.0.3 ]]
+run update "${change[@]}"
+[[ $(run answer '*.example.test') == 10.1.2.10 ]]
 run set-mac "$router" "$other"
-[[ $(run answer '*.example.test') == 100.64.0.3 ]]
+[[ $(run answer '*.example.test') == 100.64.0.10 ]]
+[[ $(query fresh.example.test. A) == 100.64.0.10 ]]
 cp "$resolver" "$root/managed"
 echo '# local edit' >> "$resolver"
 if run remove 2>/dev/null; then exit 1; fi
