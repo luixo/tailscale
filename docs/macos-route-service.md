@@ -124,14 +124,17 @@ First check access as your login user, without `sudo`:
 ```
 
 **Download:** Sign in to GitHub, open the latest successful
-[Route Menu run](https://github.com/luixo/tailscale/actions?query=workflow%3A%22Route+Menu%22+branch%3Amacos%2Froute-service+is%3Asuccess)
+[Route Menu run](https://github.com/luixo/tailscale/actions/workflows/route-menu.yml?query=is%3Asuccess)
 and download `Route Menu.app.zip` under **Artifacts**. Unzip it, move
 `Route Menu.app` to `~/Applications` and open it. The same app runs on
 Intel and Apple Silicon. The ZIP contains only the GUI; install the service
 with `--menu` separately.
 
-Pushes to `macos/route-service` that change the app, service installer or
-workflow trigger a build automatically. GitHub retains the ZIP for 90 days.
+Builds are manual. With write access, open
+[Actions → Route Menu](https://github.com/luixo/tailscale/actions/workflows/route-menu.yml),
+click **Run workflow**, leave `main` selected and confirm. The workflow
+builds the latest `macos/route-service` source. GitHub retains the ZIP
+for 90 days.
 
 **Build locally:** The download is ad hoc signed and isn't notarized.
 If macOS blocks it, build from source on your Mac. Install the Xcode Command
